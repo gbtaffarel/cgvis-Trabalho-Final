@@ -506,6 +506,79 @@ inline glm::mat4 GetBallModelMatrix(const BallState& ball)
          * ball.rotation_matrix;
 }
 
+// Verifica e resolve colisões esfera vs AABB dos blocos durante o salto
+inline void ResolveJumpCollisions(BallState& ball)
+{
+    if (!ball.is_jumping)
+        return;
+
+    const std::set<GridCoord>& blocks = GetLevelBlocks();
+    for (const GridCoord& b : blocks)
+    {
+        glm::vec4 c = BlockCenterWorld(b);
+        glm::vec4 p = ball.position_world;
+
+        // Ponto mais próximo na AABB do bloco [c - BLOCK_HALF, c + BLOCK_HALF]
+        float qx = std::max(c.x - BLOCK_HALF, std::min(p.x, c.x + BLOCK_HALF));
+        float qy = std::max(c.y - BLOCK_HALF, std::min(p.y, c.y + BLOCK_HALF));
+        float qz = std::max(c.z - BLOCK_HALF, std::min(p.z, c.z + BLOCK_HALF));
+
+        glm::vec4 diff(p.x - qx, p.y - qy, p.z - qz, 0.0f);
+        float dist2 = dotproduct(diff, diff);
+
+        if (dist2 < BALL_RADIUS * BALL_RADIUS)
+        {
+            glm::vec4 push_dir;
+            float pen;
+            if (dist2 > 1e-8f)
+            {
+                float dist = std::sqrt(dist2);
+                push_dir = diff / dist;
+                pen = BALL_RADIUS - dist;
+            }
+            else
+            {
+                push_dir = -ball.forward;
+                pen = BALL_RADIUS;
+            }
+
+            float push_up = dotproduct(push_dir, ball.up);
+            glm::vec4 push_horiz = push_dir - push_up * ball.up;
+
+            // Colisão tangencial (parede à frente ou lateral durante o pulo)
+            if (norm(push_horiz) > 1e-4f)
+            {
+                ball.surface_offset = ball.surface_offset + pen * push_horiz;
+                if (dotproduct(push_horiz, -ball.forward) > 0.35f)
+                {
+                    ball.jump_distance_remaining = 0.0f;
+                    ball.speed = 0.0f;
+                    float t = ball.jump_timer / JUMP_DURATION;
+                    if (t < 0.5f)
+                    {
+                        ball.jump_timer = (1.0f - t) * JUMP_DURATION;
+                    }
+                }
+            }
+
+            // Colisão com teto durante o pulo
+            if (push_up < -1e-4f)
+            {
+                ball.jump_elevation = std::max(0.0f, ball.jump_elevation + pen * push_up);
+                float t = ball.jump_timer / JUMP_DURATION;
+                if (t < 0.5f)
+                {
+                    ball.jump_timer = (1.0f - t) * JUMP_DURATION;
+                }
+            }
+
+            ball.position_world = BlockCenterWorld(ball.current_block)
+                                + (BLOCK_HALF + BALL_RADIUS + ball.jump_elevation) * ball.up
+                                + ball.surface_offset;
+        }
+    }
+}
+
 // Atualiza toda a física e lógica de movimentação da bola baseada no passo de tempo dt
 inline void UpdateBallPhysics(
     BallState& ball,
@@ -752,6 +825,10 @@ inline void UpdateBallPhysics(
             ball.position_world = BlockCenterWorld(ball.current_block)
                                 + (BLOCK_HALF + BALL_RADIUS + ball.jump_elevation) * ball.up
                                 + ball.surface_offset;
+            if (ball.is_jumping && !jump_finished)
+            {
+                ResolveJumpCollisions(ball);
+            }
         }
         else if (ball.is_wrapping_edge)
         {
