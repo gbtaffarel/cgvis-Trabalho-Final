@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <set>
 #include <algorithm>
 
@@ -55,6 +56,19 @@ enum CameraMode
     CAMERA_FREE_ORBIT   = 2  // Câmera orbital livre controlada pelo mouse
 };
 
+// Ações discretas suportadas pelo buffer de entrada
+enum BallAction
+{
+    BALL_ACTION_NONE = 0,
+    BALL_ACTION_MOVE_FORWARD,
+    BALL_ACTION_MOVE_BACKWARD,
+    BALL_ACTION_TURN_LEFT,
+    BALL_ACTION_TURN_RIGHT,
+    BALL_ACTION_JUMP
+};
+
+const size_t MAX_ACTION_BUFFER = 3;
+
 // Estrutura que armazena todo o estado cinemático e de orientação da bola
 struct BallState
 {
@@ -88,8 +102,10 @@ struct BallState
     glm::vec4 wrap_move_dir;    // Sentido do movimento que iniciou a dobra
     int       wrap_move_sign;   // +1 se movendo para frente, -1 se para trás
 
+    // Buffer de ações para executar movimentos/giros/pulos em sequência
+    std::deque<BallAction> action_buffer;
+
     // Estado do salto com curva de Bézier cúbica
-    bool  jump_requested;
     bool  is_jumping;
     float jump_timer;           // Tempo decorrido no salto atual
     float jump_elevation;       // Elevação atual calculada pela Bézier cúbica
@@ -245,7 +261,7 @@ inline void ResetBallState(BallState& ball)
     ball.wrap_move_dir        = ball.forward;
     ball.wrap_move_sign       = 1;
 
-    ball.jump_requested       = false;
+    ball.action_buffer.clear();
     ball.is_jumping           = false;
     ball.jump_timer           = 0.0f;
     ball.jump_elevation       = 0.0f;
@@ -282,11 +298,17 @@ inline void AccumulateRollingRotation(BallState& ball, glm::vec4 surface_normal,
     ball.rotation_matrix = Matrix_Rotate(d_theta, axis) * ball.rotation_matrix;
 }
 
+// Retorna true se a bola estiver executando alguma ação de movimento, dobra, pulo ou queda
+inline bool IsBallBusy(const BallState& ball)
+{
+    return ball.is_jumping || ball.is_wrapping_edge || ball.is_falling
+        || ball.step_distance_remaining > 1e-6f || ball.speed > 1e-6f;
+}
+
 // Gira a direção da bola em +90 graus (esquerda) ou -90 graus (direita) em torno da normal atual
 inline void TurnBall90Degrees(BallState& ball, bool turn_left)
 {
-    if (ball.is_jumping || ball.is_wrapping_edge || ball.is_falling
-        || ball.step_distance_remaining > 1e-6f || ball.speed > 1e-6f)
+    if (IsBallBusy(ball))
         return;
 
     // Vetor direita atual na superfície: right = forward x up
@@ -300,17 +322,9 @@ inline void TurnBall90Degrees(BallState& ball, bool turn_left)
 // Inicia um salto que percorre dois blocos para frente.
 inline void StartBallJump(BallState& ball)
 {
-    if (ball.is_jumping || ball.is_falling)
+    if (IsBallBusy(ball))
         return;
 
-    if (ball.is_wrapping_edge || ball.step_distance_remaining > 1e-6f
-        || ball.speed > 1e-6f)
-    {
-        ball.jump_requested = true;
-        return;
-    }
-
-    ball.jump_requested = false;
     ball.is_jumping     = true;
     ball.jump_timer     = 0.0f;
     ball.jump_elevation = 0.0f;
@@ -318,6 +332,70 @@ inline void StartBallJump(BallState& ball)
     ball.step_distance_remaining = 0.0f;
     ball.jump_distance_remaining = 2.0f * BLOCK_SIZE;
     ball.speed = ball.jump_distance_remaining / JUMP_DURATION;
+}
+
+// Inicia um passo discreto de 1 bloco para frente
+inline void StartBallForwardStep(BallState& ball)
+{
+    if (IsBallBusy(ball))
+        return;
+
+    GridCoord wall_block = OffsetGrid(ball.current_block, ball.forward + ball.up);
+    GridCoord next_block = OffsetGrid(ball.current_block, ball.forward);
+    if (HasBlockAt(wall_block))
+    {
+        ball.step_distance_remaining = 2.0f * (BLOCK_HALF - BALL_RADIUS);
+    }
+    else if (!HasBlockAt(next_block))
+    {
+        ball.step_distance_remaining = BLOCK_SIZE
+            + (3.14159265f / 2.0f) * BALL_RADIUS;
+    }
+    else
+    {
+        ball.step_distance_remaining = BLOCK_SIZE;
+    }
+    ball.speed = BALL_MAX_SPEED;
+}
+
+// Executa imediatamente uma ação discreta (assume que a bola está parada)
+inline void ExecuteBallAction(BallState& ball, BallAction action)
+{
+    switch (action)
+    {
+        case BALL_ACTION_MOVE_FORWARD:
+            StartBallForwardStep(ball);
+            break;
+        case BALL_ACTION_TURN_LEFT:
+            TurnBall90Degrees(ball, true);
+            break;
+        case BALL_ACTION_TURN_RIGHT:
+            TurnBall90Degrees(ball, false);
+            break;
+        case BALL_ACTION_JUMP:
+            StartBallJump(ball);
+            break;
+        default:
+            break;
+    }
+}
+
+// Enfileira uma ação no buffer (ou executa na hora se a bola estiver livre)
+inline void QueueBallAction(BallState& ball, BallAction action)
+{
+    if (action == BALL_ACTION_NONE || ball.is_falling)
+        return;
+
+    if (!IsBallBusy(ball) && ball.action_buffer.empty())
+    {
+        ExecuteBallAction(ball, action);
+        return;
+    }
+
+    if (ball.action_buffer.size() < MAX_ACTION_BUFFER)
+    {
+        ball.action_buffer.push_back(action);
+    }
 }
 
 // Atualiza o fator de deformação (squish) durante o salto e no impacto do pouso
@@ -435,25 +513,10 @@ inline void UpdateBallPhysics(
     if (dt <= 0.0f)
         return;
 
-    // Cada pressionamento de avanço inicia um movimento até o centro da próxima face.
-    if (key_w_pressed && ball.step_distance_remaining <= 1e-6f
-        && !ball.is_jumping && !ball.is_wrapping_edge && !ball.is_falling)
+    // Cada pressionamento de avanço é enfileirado no buffer de ações.
+    if (key_w_pressed)
     {
-        GridCoord wall_block = OffsetGrid(ball.current_block, ball.forward + ball.up);
-        GridCoord next_block = OffsetGrid(ball.current_block, ball.forward);
-        if (HasBlockAt(wall_block))
-        {
-            ball.step_distance_remaining = 2.0f * (BLOCK_HALF - BALL_RADIUS);
-        }
-        else if (!ball.is_jumping && !HasBlockAt(next_block))
-        {
-            ball.step_distance_remaining = BLOCK_SIZE
-                + (3.14159265f / 2.0f) * BALL_RADIUS;
-        }
-        else
-        {
-            ball.step_distance_remaining = BLOCK_SIZE;
-        }
+        QueueBallAction(ball, BALL_ACTION_MOVE_FORWARD);
     }
 
     // 1. Caso de queda livre fora das plataformas
@@ -733,11 +796,11 @@ inline void UpdateBallPhysics(
         }
     }
 
-    if (ball.jump_requested && !ball.is_jumping && !ball.is_wrapping_edge
-        && !ball.is_falling && ball.step_distance_remaining <= 1e-6f
-        && ball.speed <= 1e-6f)
+    if (!ball.action_buffer.empty() && !IsBallBusy(ball))
     {
-        StartBallJump(ball);
+        BallAction next_action = ball.action_buffer.front();
+        ball.action_buffer.pop_front();
+        ExecuteBallAction(ball, next_action);
     }
 
     // 6. Atualiza a animação de deformação (squish)

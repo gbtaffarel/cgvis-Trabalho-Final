@@ -1414,19 +1414,19 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mod)
     // Giro discreto de 90 graus para a esquerda (A ou Seta Esquerda)
     if ((key == GLFW_KEY_A || key == GLFW_KEY_LEFT) && action == GLFW_PRESS)
     {
-        TurnBall90Degrees(g_Ball, true);
+        QueueBallAction(g_Ball, BALL_ACTION_TURN_LEFT);
     }
 
     // Giro discreto de 90 graus para a direita (D ou Seta Direita)
     if ((key == GLFW_KEY_D || key == GLFW_KEY_RIGHT) && action == GLFW_PRESS)
     {
-        TurnBall90Degrees(g_Ball, false);
+        QueueBallAction(g_Ball, BALL_ACTION_TURN_RIGHT);
     }
 
     // Salto com curva de Bézier cúbica e animação de deformação (squish)
     if (key == GLFW_KEY_SPACE && action == GLFW_PRESS)
     {
-        StartBallJump(g_Ball);
+        QueueBallAction(g_Ball, BALL_ACTION_JUMP);
     }
 
     // Rotação orbital da câmera em 3ª pessoa pelas 4 direções fixas (Q e E)
