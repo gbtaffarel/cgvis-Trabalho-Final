@@ -358,16 +358,18 @@ int main(int argc, char* argv[])
         float dt = current_time - prev_time;
         prev_time = current_time;
 
-        // Avanço por pressionamento; frenagem continua sendo lida enquanto a tecla estiver pressionada.
+        // Avanço e recuo discretos por pressionamento de tecla.
         bool key_w_down = (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
                        || (glfwGetKey(window, GLFW_KEY_UP) == GLFW_PRESS);
         bool key_w_pressed = key_w_down && !g_KeyWPressed;
         g_KeyWPressed = key_w_down;
-        g_KeySPressed = (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
-                     || (glfwGetKey(window, GLFW_KEY_DOWN) == GLFW_PRESS);
+        bool key_s_down = (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
+                       || (glfwGetKey(window, GLFW_KEY_DOWN) == GLFW_PRESS);
+        bool key_s_pressed = key_s_down && !g_KeySPressed;
+        g_KeySPressed = key_s_down;
 
         // Atualizamos a física de rolamento, salto Bézier, deformação (squish) e gravidade dinâmica
-        UpdateBallPhysics(g_Ball, dt, key_w_pressed, g_KeySPressed);
+        UpdateBallPhysics(g_Ball, dt, key_w_pressed, key_s_pressed);
 
         // Aqui executamos as operações de renderização
 
@@ -1578,7 +1580,7 @@ void TextRendering_ShowBallHUD(GLFWwindow* window)
     char line1[128];
     snprintf(
         line1, sizeof(line1),
-        "Controles: [W/UP] Avancar | [S/DOWN] Frear | [A/D] Girar 90 deg | [SPACE] Saltar (Bezier) | [Q/E] Orbitar 4 dir | [C] Cam: %s | [BACKSPACE] Reset",
+        "Controles: [W/UP] Avancar | [S/DOWN] Recuar | [A/D] Girar 90 deg | [SPACE] Saltar (Bezier) | [Q/E] Orbitar 4 dir | [C] Cam: %s | [BACKSPACE] Reset",
         cam_names[(int)g_CameraMode]
     );
 

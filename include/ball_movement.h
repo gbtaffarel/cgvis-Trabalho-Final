@@ -87,9 +87,10 @@ struct BallState
     // Posição efetiva do centro da bola em coordenadas do mundo (World)
     glm::vec4 position_world;
 
-    // Velocidade escalar ao longo do vetor forward
+    // Velocidade escalar e controle de passo discreto (+1 frente, -1 trás)
     float speed;
     float step_distance_remaining;
+    int   step_move_sign;
 
     // Matriz de rotação acumulada pelo rolamento físico (Delta theta = Delta S / R)
     glm::mat4 rotation_matrix;
@@ -252,6 +253,7 @@ inline void ResetBallState(BallState& ball)
     ball.surface_offset       = glm::vec4(0.0f, 0.0f, 0.0f, 0.0f);
     ball.speed                = 0.0f;
     ball.step_distance_remaining = 0.0f;
+    ball.step_move_sign       = 1;
     ball.rotation_matrix      = Matrix_Identity();
 
     ball.is_wrapping_edge     = false;
@@ -334,14 +336,16 @@ inline void StartBallJump(BallState& ball)
     ball.speed = ball.jump_distance_remaining / JUMP_DURATION;
 }
 
-// Inicia um passo discreto de 1 bloco para frente
-inline void StartBallForwardStep(BallState& ball)
+// Inicia um passo discreto de 1 bloco para frente (move_sign = +1) ou para trás (move_sign = -1)
+inline void StartBallStep(BallState& ball, int move_sign)
 {
     if (IsBallBusy(ball))
         return;
 
-    GridCoord wall_block = OffsetGrid(ball.current_block, ball.forward + ball.up);
-    GridCoord next_block = OffsetGrid(ball.current_block, ball.forward);
+    ball.step_move_sign = (move_sign >= 0) ? 1 : -1;
+    glm::vec4 move_dir = (ball.step_move_sign > 0) ? ball.forward : -ball.forward;
+    GridCoord wall_block = OffsetGrid(ball.current_block, move_dir + ball.up);
+    GridCoord next_block = OffsetGrid(ball.current_block, move_dir);
     if (HasBlockAt(wall_block))
     {
         ball.step_distance_remaining = 2.0f * (BLOCK_HALF - BALL_RADIUS);
@@ -364,7 +368,10 @@ inline void ExecuteBallAction(BallState& ball, BallAction action)
     switch (action)
     {
         case BALL_ACTION_MOVE_FORWARD:
-            StartBallForwardStep(ball);
+            StartBallStep(ball, 1);
+            break;
+        case BALL_ACTION_MOVE_BACKWARD:
+            StartBallStep(ball, -1);
             break;
         case BALL_ACTION_TURN_LEFT:
             TurnBall90Degrees(ball, true);
@@ -513,10 +520,14 @@ inline void UpdateBallPhysics(
     if (dt <= 0.0f)
         return;
 
-    // Cada pressionamento de avanço é enfileirado no buffer de ações.
+    // Cada pressionamento de avanço ou recuo é enfileirado no buffer de ações.
     if (key_w_pressed)
     {
         QueueBallAction(ball, BALL_ACTION_MOVE_FORWARD);
+    }
+    if (key_s_pressed)
+    {
+        QueueBallAction(ball, BALL_ACTION_MOVE_BACKWARD);
     }
 
     // 1. Caso de queda livre fora das plataformas
@@ -613,10 +624,6 @@ inline void UpdateBallPhysics(
         {
             ball.speed = BALL_MAX_SPEED;
         }
-        else if (key_s_pressed)
-        {
-            ball.speed = std::max(0.0f, ball.speed - BALL_BRAKE_ACCEL * dt);
-        }
         else if (!ball.is_jumping)
         {
             // Desaceleração natural por atrito quando no chão
@@ -653,11 +660,11 @@ inline void UpdateBallPhysics(
         }
 
         // 5. Deslocamento tangencial e transições de superfície/gravidade
-        float ds = ball.speed * dt;
+        float abs_ds_step = ball.speed * dt;
         if (ball.is_jumping)
         {
-            ds = std::min(ds, ball.jump_distance_remaining);
-            ball.jump_distance_remaining -= ds;
+            abs_ds_step = std::min(abs_ds_step, ball.jump_distance_remaining);
+            ball.jump_distance_remaining -= abs_ds_step;
             if (ball.jump_distance_remaining <= 1e-6f)
             {
                 ball.jump_distance_remaining = 0.0f;
@@ -666,14 +673,15 @@ inline void UpdateBallPhysics(
         }
         else if (ball.step_distance_remaining > 1e-6f)
         {
-            ds = std::min(ds, ball.step_distance_remaining);
-            ball.step_distance_remaining -= ds;
+            abs_ds_step = std::min(abs_ds_step, ball.step_distance_remaining);
+            ball.step_distance_remaining -= abs_ds_step;
             if (ball.step_distance_remaining <= 1e-6f)
             {
                 ball.step_distance_remaining = 0.0f;
                 ball.speed = 0.0f;
             }
         }
+        float ds = ball.is_jumping ? abs_ds_step : (ball.step_move_sign * abs_ds_step);
         if (std::fabs(ds) > 1e-6f)
         {
             int move_sign      = (ds >= 0.0f) ? 1 : -1;
