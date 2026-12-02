@@ -369,7 +369,7 @@ int main(int argc, char* argv[])
         g_KeySPressed = key_s_down;
 
         // Atualizamos a física de rolamento, salto Bézier, deformação (squish) e gravidade dinâmica
-        UpdateBallPhysics(g_Ball, dt, key_w_pressed, key_s_pressed);
+        UpdateBallPhysics(g_Ball, dt, key_w_pressed, key_s_pressed, key_w_down, key_s_down);
 
         // Aqui executamos as operações de renderização
 
