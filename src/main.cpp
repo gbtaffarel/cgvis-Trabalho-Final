@@ -49,7 +49,6 @@
 #include "utils.h"
 #include "matrices.h"
 #include "ball_movement.h"
-#include "level_objects.h"
 
 // Estrutura que representa um modelo geométrico carregado a partir de um
 // arquivo ".obj". Veja https://en.wikipedia.org/wiki/Wavefront_.obj_file .
@@ -118,7 +117,6 @@ void PopMatrix(glm::mat4& M);
 // logo após a definição de main() neste arquivo.
 void BuildTrianglesAndAddToVirtualScene(ObjModel*); // Constrói representação de um ObjModel como malha de triângulos para renderização
 void BuildCubeAndAddToVirtualScene(); // Constrói malha de cubo unitário [-1,1]^3 para os blocos das plataformas
-void BuildGameplayMeshesAndAddToVirtualScene(); // Constrói malhas procedurais para moedas, chave, espinhos e saída
 void ComputeNormals(ObjModel* model); // Computa normais de um ObjModel, caso não existam.
 void LoadShadersFromFiles(); // Carrega os shaders de vértice e fragmento, criando um programa de GPU
 void LoadTextureImage(const char* filename); // Função que carrega imagens de textura
@@ -230,9 +228,8 @@ GLint g_bbox_max_uniform;
 // Número de texturas carregadas pela função LoadTextureImage()
 GLuint g_NumLoadedTextures = 0;
 
-// Estado global da bola, do nível e controles de movimentação/câmera
+// Estado global da bola e controles de movimentação/câmera
 BallState  g_Ball;
-GameState  g_Game;
 CameraMode g_CameraMode   = CAMERA_THIRD_PERSON;
 bool       g_KeyWPressed  = false;
 bool       g_KeySPressed  = false;
@@ -330,12 +327,8 @@ int main(int argc, char* argv[])
     // Construímos a malha cúbica "the_cube" para os blocos de plataforma 3D
     BuildCubeAndAddToVirtualScene();
 
-    // Construímos as malhas procedurais dos objetos interativos (moeda, chave, espinhos, saída)
-    BuildGameplayMeshesAndAddToVirtualScene();
-
-    // Inicializamos os blocos do nível de teste, itens interativos e estado inicial da bola
+    // Inicializamos os blocos do nível de teste e o estado inicial da bola
     InitLevelBlocks();
-    InitLevelItems(g_Game);
     ResetBallState(g_Ball);
 
     if ( argc > 1 )
@@ -376,13 +369,7 @@ int main(int argc, char* argv[])
         g_KeySPressed = key_s_down;
 
         // Atualizamos a física de rolamento, salto Bézier, deformação (squish) e gravidade dinâmica
-        if (!g_Game.is_dead && !g_Game.level_completed)
-        {
-            UpdateBallPhysics(g_Ball, dt, key_w_pressed, key_s_pressed, key_w_down, key_s_down);
-        }
-
-        // Atualizamos os testes de intersecção com colecionáveis, chave, obstáculos e saída
-        UpdateLevelCollisions(g_Game, g_Ball, dt);
+        UpdateBallPhysics(g_Ball, dt, key_w_pressed, key_s_pressed, key_w_down, key_s_down);
 
         // Aqui executamos as operações de renderização
 
@@ -479,14 +466,9 @@ int main(int argc, char* argv[])
         glUniformMatrix4fv(g_view_uniform       , 1 , GL_FALSE , glm::value_ptr(view));
         glUniformMatrix4fv(g_projection_uniform , 1 , GL_FALSE , glm::value_ptr(projection));
 
-        #define SPHERE        0
-        #define BUNNY         1
-        #define PLANE         2
-        #define COIN          3
-        #define KEY           4
-        #define SPIKE         5
-        #define EXIT_LOCKED   6
-        #define EXIT_UNLOCKED 7
+        #define SPHERE 0
+        #define BUNNY  1
+        #define PLANE  2
 
         // Desenhamos todos os blocos 3D das plataformas do nível
         for (const GridCoord& blk : GetLevelBlocks())
@@ -507,36 +489,13 @@ int main(int argc, char* argv[])
             DrawVirtualObject("the_sphere");
         }
 
-        // Desenhamos todas as instâncias de moedas, chave, obstáculos (espinhos) e saída
-        for (const LevelItem& item : g_Game.items)
-        {
-            if (item.collected)
-                continue;
-
-            model = GetLevelItemModelMatrix(item, current_time);
-            glUniformMatrix4fv(g_model_uniform, 1, GL_FALSE, glm::value_ptr(model));
-
-            if (item.type == OBJ_COIN)
-            {
-                glUniform1i(g_object_id_uniform, COIN);
-                DrawVirtualObject("the_coin");
-            }
-            else if (item.type == OBJ_KEY)
-            {
-                glUniform1i(g_object_id_uniform, KEY);
-                DrawVirtualObject("the_key");
-            }
-            else if (item.type == OBJ_SPIKE)
-            {
-                glUniform1i(g_object_id_uniform, SPIKE);
-                DrawVirtualObject("the_spike");
-            }
-            else if (item.type == OBJ_EXIT)
-            {
-                glUniform1i(g_object_id_uniform, g_Game.has_key ? EXIT_UNLOCKED : EXIT_LOCKED);
-                DrawVirtualObject("the_exit");
-            }
-        }
+        // Desenhamos o coelho na ilha final como marcador visual de chegada após o salto
+        model = Matrix_Translate(1.0f * BLOCK_SIZE, 1.4f, -8.0f * BLOCK_SIZE)
+              * Matrix_Scale(0.35f, 0.35f, 0.35f)
+              * Matrix_Rotate_Y(current_time * 1.2f);
+        glUniformMatrix4fv(g_model_uniform, 1 , GL_FALSE , glm::value_ptr(model));
+        glUniform1i(g_object_id_uniform, BUNNY);
+        DrawVirtualObject("the_bunny");
 
         // Imprimimos na tela informações de estado e controles da bola
         TextRendering_ShowBallHUD(window);
@@ -654,7 +613,6 @@ void DrawVirtualObject(const char* object_name)
     // alterar o mesmo. Isso evita bugs.
     glBindVertexArray(0);
 }
-
 
 // Função que carrega os shaders de vértices e de fragmentos que serão
 // utilizados para renderização. Veja slides 180-200 do documento Aula_03_Rendering_Pipeline_Grafico.pdf.
@@ -994,7 +952,6 @@ void BuildTrianglesAndAddToVirtualScene(ObjModel* model)
     glBindVertexArray(0);
 }
 
-
 // Constrói uma malha cúbica em [-1, 1]^3 com 6 faces orientadas (GL_CCW),
 // normais externas e coordenadas UV [0, 1]^2 em cada face, adicionando "the_cube"
 // em g_VirtualScene para representar os blocos de plataforma 3D.
@@ -1100,231 +1057,6 @@ void BuildCubeAndAddToVirtualScene()
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(GLuint), indices.data(), GL_STATIC_DRAW);
 
     glBindVertexArray(0);
-}
-
-// Registra uma malha de triângulos em g_VirtualScene criando VAO e VBOs
-void AddMeshToVirtualScene(
-    const char* name,
-    const std::vector<GLuint>& indices,
-    const std::vector<float>& model_coefficients,
-    const std::vector<float>& normal_coefficients,
-    const std::vector<float>& texture_coefficients
-)
-{
-    GLuint vertex_array_object_id;
-    glGenVertexArrays(1, &vertex_array_object_id);
-    glBindVertexArray(vertex_array_object_id);
-
-    glm::vec3 bbox_min( std::numeric_limits<float>::max());
-    glm::vec3 bbox_max(-std::numeric_limits<float>::max());
-    for (size_t i = 0; i + 3 < model_coefficients.size(); i += 4)
-    {
-        bbox_min.x = std::min(bbox_min.x, model_coefficients[i + 0]);
-        bbox_min.y = std::min(bbox_min.y, model_coefficients[i + 1]);
-        bbox_min.z = std::min(bbox_min.z, model_coefficients[i + 2]);
-        bbox_max.x = std::max(bbox_max.x, model_coefficients[i + 0]);
-        bbox_max.y = std::max(bbox_max.y, model_coefficients[i + 1]);
-        bbox_max.z = std::max(bbox_max.z, model_coefficients[i + 2]);
-    }
-
-    SceneObject obj;
-    obj.name                   = name;
-    obj.first_index            = 0;
-    obj.num_indices            = indices.size();
-    obj.rendering_mode         = GL_TRIANGLES;
-    obj.vertex_array_object_id = vertex_array_object_id;
-    obj.bbox_min               = bbox_min;
-    obj.bbox_max               = bbox_max;
-    g_VirtualScene[name]       = obj;
-
-    GLuint VBO_model_id;
-    glGenBuffers(1, &VBO_model_id);
-    glBindBuffer(GL_ARRAY_BUFFER, VBO_model_id);
-    glBufferData(GL_ARRAY_BUFFER, model_coefficients.size() * sizeof(float), model_coefficients.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(0);
-
-    GLuint VBO_normal_id;
-    glGenBuffers(1, &VBO_normal_id);
-    glBindBuffer(GL_ARRAY_BUFFER, VBO_normal_id);
-    glBufferData(GL_ARRAY_BUFFER, normal_coefficients.size() * sizeof(float), normal_coefficients.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(1);
-
-    GLuint VBO_tex_id;
-    glGenBuffers(1, &VBO_tex_id);
-    glBindBuffer(GL_ARRAY_BUFFER, VBO_tex_id);
-    glBufferData(GL_ARRAY_BUFFER, texture_coefficients.size() * sizeof(float), texture_coefficients.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(2);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-    GLuint indices_id;
-    glGenBuffers(1, &indices_id);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_id);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(GLuint), indices.data(), GL_STATIC_DRAW);
-
-    glBindVertexArray(0);
-}
-
-static void AppendTriangleToMesh(
-    std::vector<GLuint>& indices,
-    std::vector<float>& model_coeffs,
-    std::vector<float>& normal_coeffs,
-    std::vector<float>& tex_coeffs,
-    glm::vec3 a, glm::vec3 b, glm::vec3 c,
-    glm::vec3 n
-)
-{
-    glm::vec3 pts[3] = { a, b, c };
-    float uvs[3][2] = { {0.0f, 0.0f}, {1.0f, 0.0f}, {0.5f, 1.0f} };
-    for (int i = 0; i < 3; ++i)
-    {
-        indices.push_back((GLuint)indices.size());
-        model_coeffs.push_back(pts[i].x);
-        model_coeffs.push_back(pts[i].y);
-        model_coeffs.push_back(pts[i].z);
-        model_coeffs.push_back(1.0f);
-        normal_coeffs.push_back(n.x);
-        normal_coeffs.push_back(n.y);
-        normal_coeffs.push_back(n.z);
-        normal_coeffs.push_back(0.0f);
-        tex_coeffs.push_back(uvs[i][0]);
-        tex_coeffs.push_back(uvs[i][1]);
-    }
-}
-
-static void AppendBoxToMesh(
-    std::vector<GLuint>& indices,
-    std::vector<float>& model_coeffs,
-    std::vector<float>& normal_coeffs,
-    std::vector<float>& tex_coeffs,
-    glm::vec3 bmin, glm::vec3 bmax
-)
-{
-    struct Face { glm::vec3 v[4]; glm::vec3 n; };
-    Face faces[6] = {
-        { { {bmin.x, bmax.y, bmax.z}, {bmax.x, bmax.y, bmax.z}, {bmax.x, bmax.y, bmin.z}, {bmin.x, bmax.y, bmin.z} }, { 0,  1,  0} },
-        { { {bmin.x, bmin.y, bmin.z}, {bmax.x, bmin.y, bmin.z}, {bmax.x, bmin.y, bmax.z}, {bmin.x, bmin.y, bmax.z} }, { 0, -1,  0} },
-        { { {bmin.x, bmin.y, bmax.z}, {bmax.x, bmin.y, bmax.z}, {bmax.x, bmax.y, bmax.z}, {bmin.x, bmax.y, bmax.z} }, { 0,  0,  1} },
-        { { {bmax.x, bmin.y, bmin.z}, {bmin.x, bmin.y, bmin.z}, {bmin.x, bmax.y, bmin.z}, {bmax.x, bmax.y, bmin.z} }, { 0,  0, -1} },
-        { { {bmax.x, bmin.y, bmax.z}, {bmax.x, bmin.y, bmin.z}, {bmax.x, bmax.y, bmin.z}, {bmax.x, bmax.y, bmax.z} }, { 1,  0,  0} },
-        { { {bmin.x, bmin.y, bmin.z}, {bmin.x, bmin.y, bmax.z}, {bmin.x, bmax.y, bmax.z}, {bmin.x, bmax.y, bmin.z} }, {-1,  0,  0} }
-    };
-    for (int f = 0; f < 6; ++f)
-    {
-        AppendTriangleToMesh(indices, model_coeffs, normal_coeffs, tex_coeffs,
-                             faces[f].v[0], faces[f].v[1], faces[f].v[2], faces[f].n);
-        AppendTriangleToMesh(indices, model_coeffs, normal_coeffs, tex_coeffs,
-                             faces[f].v[0], faces[f].v[2], faces[f].v[3], faces[f].n);
-    }
-}
-
-static void AppendPyramidToMesh(
-    std::vector<GLuint>& indices,
-    std::vector<float>& model_coeffs,
-    std::vector<float>& normal_coeffs,
-    std::vector<float>& tex_coeffs,
-    glm::vec3 center_base, float half_base, float height
-)
-{
-    glm::vec3 apex(center_base.x, center_base.y + height, center_base.z);
-    glm::vec3 p0(center_base.x - half_base, center_base.y, center_base.z + half_base);
-    glm::vec3 p1(center_base.x + half_base, center_base.y, center_base.z + half_base);
-    glm::vec3 p2(center_base.x + half_base, center_base.y, center_base.z - half_base);
-    glm::vec3 p3(center_base.x - half_base, center_base.y, center_base.z - half_base);
-
-    glm::vec3 corners[4] = { p0, p1, p2, p3 };
-    for (int i = 0; i < 4; ++i)
-    {
-        glm::vec3 a = corners[i];
-        glm::vec3 b = corners[(i + 1) % 4];
-        glm::vec3 n = glm::normalize(glm::cross(b - a, apex - a));
-        AppendTriangleToMesh(indices, model_coeffs, normal_coeffs, tex_coeffs, a, b, apex, n);
-    }
-}
-
-void BuildGameplayMeshesAndAddToVirtualScene()
-{
-    // 1) "the_coin": disco cilíndrico orientado no plano XY para girar em torno de Y
-    {
-        std::vector<GLuint> idx;
-        std::vector<float> pos, nrm, tex;
-        const int segments = 18;
-        const float radius = 0.26f;
-        const float half_t = 0.045f;
-        const float pi2 = 2.0f * 3.14159265f;
-
-        for (int i = 0; i < segments; ++i)
-        {
-            float a0 = pi2 * (float)i / (float)segments;
-            float a1 = pi2 * (float)(i + 1) / (float)segments;
-            float x0 = radius * std::cos(a0), y0 = radius * std::sin(a0);
-            float x1 = radius * std::cos(a1), y1 = radius * std::sin(a1);
-
-            // Face frontal (+Z)
-            AppendTriangleToMesh(idx, pos, nrm, tex,
-                                 {0.0f, 0.0f, half_t}, {x0, y0, half_t}, {x1, y1, half_t}, {0.0f, 0.0f, 1.0f});
-            // Face traseira (-Z)
-            AppendTriangleToMesh(idx, pos, nrm, tex,
-                                 {0.0f, 0.0f, -half_t}, {x1, y1, -half_t}, {x0, y0, -half_t}, {0.0f, 0.0f, -1.0f});
-            // Borda lateral
-            glm::vec3 rim_n = glm::normalize(glm::vec3((x0 + x1) * 0.5f, (y0 + y1) * 0.5f, 0.0f));
-            AppendTriangleToMesh(idx, pos, nrm, tex,
-                                 {x0, y0, -half_t}, {x1, y1, -half_t}, {x1, y1, half_t}, rim_n);
-            AppendTriangleToMesh(idx, pos, nrm, tex,
-                                 {x0, y0, -half_t}, {x1, y1, half_t}, {x0, y0, half_t}, rim_n);
-        }
-        AddMeshToVirtualScene("the_coin", idx, pos, nrm, tex);
-    }
-
-    // 2) "the_key": chave estilizada (anel superior + haste + dois dentes)
-    {
-        std::vector<GLuint> idx;
-        std::vector<float> pos, nrm, tex;
-        // Anel da chave (4 barras formando quadrado vazado no topo)
-        AppendBoxToMesh(idx, pos, nrm, tex, {-0.14f,  0.28f, -0.04f}, { 0.14f,  0.36f,  0.04f});
-        AppendBoxToMesh(idx, pos, nrm, tex, {-0.14f,  0.08f, -0.04f}, { 0.14f,  0.16f,  0.04f});
-        AppendBoxToMesh(idx, pos, nrm, tex, {-0.14f,  0.16f, -0.04f}, {-0.06f,  0.28f,  0.04f});
-        AppendBoxToMesh(idx, pos, nrm, tex, { 0.06f,  0.16f, -0.04f}, { 0.14f,  0.28f,  0.04f});
-        // Haste
-        AppendBoxToMesh(idx, pos, nrm, tex, {-0.04f, -0.32f, -0.03f}, { 0.04f,  0.08f,  0.03f});
-        // Dentes
-        AppendBoxToMesh(idx, pos, nrm, tex, { 0.04f, -0.30f, -0.03f}, { 0.16f, -0.22f,  0.03f});
-        AppendBoxToMesh(idx, pos, nrm, tex, { 0.04f, -0.18f, -0.03f}, { 0.13f, -0.10f,  0.03f});
-        AddMeshToVirtualScene("the_key", idx, pos, nrm, tex);
-    }
-
-    // 3) "the_spike": placa base com 4 pirâmides pontiagudas (armadilha de espinhos)
-    {
-        std::vector<GLuint> idx;
-        std::vector<float> pos, nrm, tex;
-        AppendBoxToMesh(idx, pos, nrm, tex, {-0.55f, -0.25f, -0.55f}, {0.55f, -0.18f, 0.55f});
-        const float offs[2] = {-0.26f, 0.26f};
-        for (int ix = 0; ix < 2; ++ix)
-        {
-            for (int iz = 0; iz < 2; ++iz)
-            {
-                AppendPyramidToMesh(idx, pos, nrm, tex, {offs[ix], -0.18f, offs[iz]}, 0.22f, 0.50f);
-            }
-        }
-        AddMeshToVirtualScene("the_spike", idx, pos, nrm, tex);
-    }
-
-    // 4) "the_exit": portal / cristal duplo rotativo com moldura
-    {
-        std::vector<GLuint> idx;
-        std::vector<float> pos, nrm, tex;
-        // Moldura externa
-        AppendBoxToMesh(idx, pos, nrm, tex, {-0.42f,  0.34f, -0.05f}, { 0.42f,  0.42f,  0.05f});
-        AppendBoxToMesh(idx, pos, nrm, tex, {-0.42f, -0.42f, -0.05f}, { 0.42f, -0.34f,  0.05f});
-        AppendBoxToMesh(idx, pos, nrm, tex, {-0.42f, -0.34f, -0.05f}, {-0.34f,  0.34f,  0.05f});
-        AppendBoxToMesh(idx, pos, nrm, tex, { 0.34f, -0.34f, -0.05f}, { 0.42f,  0.34f,  0.05f});
-        // Cristal central (2 pirâmides opostas)
-        AppendPyramidToMesh(idx, pos, nrm, tex, {0.0f, 0.0f, 0.0f}, 0.20f,  0.28f);
-        AppendPyramidToMesh(idx, pos, nrm, tex, {0.0f, 0.0f, 0.0f}, 0.20f, -0.28f);
-        AddMeshToVirtualScene("the_exit", idx, pos, nrm, tex);
-    }
 }
 
 // Carrega um Vertex Shader de um arquivo GLSL. Veja definição de LoadShader() abaixo.
@@ -1715,11 +1447,10 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mod)
         g_CameraMode = (CameraMode)(((int)g_CameraMode + 1) % 3);
     }
 
-    // Reinicia a posição da bola e o estado dos itens do nível
+    // Reinicia a posição da bola na plataforma inicial
     if (key == GLFW_KEY_BACKSPACE && action == GLFW_PRESS)
     {
         ResetBallState(g_Ball);
-        InitLevelItems(g_Game);
     }
 
     // Se o usuário apertar a tecla P, utilizamos projeção perspectiva.
@@ -1846,31 +1577,26 @@ void TextRendering_ShowBallHUD(GLFWwindow* window)
         "Orbital Livre (Mouse)"
     };
 
-    char line1[256];
+    char line1[128];
     snprintf(
         line1, sizeof(line1),
         "Controles: [W/UP] Avancar | [S/DOWN] Recuar | [A/D] Girar 90 deg | [SPACE] Saltar (Bezier) | [Q/E] Orbitar 4 dir | [C] Cam: %s | [BACKSPACE] Reset",
         cam_names[(int)g_CameraMode]
     );
 
-    char line2[256];
+    char line2[128];
     snprintf(
         line2, sizeof(line2),
-        "Moedas: %d/%d | Pontos: %d | Chave: %s | Saida: %s | Bloco:(%d,%d,%d)",
-        g_Game.coins_collected, g_Game.total_coins,
-        g_Game.score,
-        g_Game.has_key ? "SIM" : "NAO",
-        g_Game.has_key ? "ABERTA" : "TRANCADA",
-        g_Ball.current_block.x, g_Ball.current_block.y, g_Ball.current_block.z
+        "Bloco:(%d,%d,%d) | Vel:%.2f m/s | Gravidade:(%+.0f,%+.0f,%+.0f) | Elev.Bezier:%.2f | Squish:(%.2f, %.2f)",
+        g_Ball.current_block.x, g_Ball.current_block.y, g_Ball.current_block.z,
+        g_Ball.speed,
+        -g_Ball.up.x, -g_Ball.up.y, -g_Ball.up.z,
+        g_Ball.jump_elevation,
+        g_Ball.squish_normal_scale, g_Ball.squish_tangent_scale
     );
 
     TextRendering_PrintString(window, line1, -1.0f + pad / 10.0f, -1.0f + 1.4f * pad, 0.85f);
     TextRendering_PrintString(window, line2, -1.0f + pad / 10.0f, -1.0f + 0.3f * pad, 0.85f);
-
-    if (!g_Game.status_message.empty())
-    {
-        TextRendering_PrintString(window, g_Game.status_message, -0.95f, 1.0f - 2.2f * pad, 1.0f);
-    }
 }
 
 // Escrevemos na tela qual matriz de projeção está sendo utilizada.

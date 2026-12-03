@@ -19,14 +19,9 @@ uniform mat4 view;
 uniform mat4 projection;
 
 // Identificador que define qual objeto está sendo desenhado no momento
-#define SPHERE        0
-#define BUNNY         1
-#define PLANE         2
-#define COIN          3
-#define KEY           4
-#define SPIKE         5
-#define EXIT_LOCKED   6
-#define EXIT_UNLOCKED 7
+#define SPHERE 0
+#define BUNNY  1
+#define PLANE  2
 uniform int object_id;
 
 // Parâmetros da axis-aligned bounding box (AABB) do modelo
@@ -145,42 +140,6 @@ void main()
         Kd0 = stone_tex * vec3(1.15, 0.88, 0.60) * mix(0.68, 1.0, bevel);
         Ks  = vec3(0.08, 0.07, 0.05);
         q   = 12.0;
-    }
-    else if ( object_id == COIN )
-    {
-        // Moeda dourada com brilho especular metálico
-        Kd0 = vec3(0.95, 0.76, 0.12);
-        Ks  = vec3(0.90, 0.82, 0.45);
-        q   = 64.0;
-    }
-    else if ( object_id == KEY )
-    {
-        // Chave em ouro brilhante / destaque para fácil identificação
-        Kd0 = vec3(1.00, 0.86, 0.18);
-        Ks  = vec3(0.95, 0.90, 0.55);
-        q   = 72.0;
-    }
-    else if ( object_id == SPIKE )
-    {
-        // Espinhos metálicos escuros com ponta avermelhada
-        float tip = clamp((position_model.y + 0.1) * 1.4, 0.0, 1.0);
-        Kd0 = mix(vec3(0.28, 0.28, 0.32), vec3(0.82, 0.14, 0.12), tip);
-        Ks  = vec3(0.70, 0.65, 0.65);
-        q   = 40.0;
-    }
-    else if ( object_id == EXIT_LOCKED )
-    {
-        // Saída trancada (vermelho/alaranjado)
-        Kd0 = vec3(0.85, 0.20, 0.14);
-        Ks  = vec3(0.40, 0.25, 0.20);
-        q   = 24.0;
-    }
-    else if ( object_id == EXIT_UNLOCKED )
-    {
-        // Saída destravada (verde esmeralda brilhante)
-        Kd0 = vec3(0.14, 0.90, 0.32);
-        Ks  = vec3(0.55, 0.95, 0.60);
-        q   = 48.0;
     }
 
     // Equação de Iluminação de Phong com luz ambiente e luz de preenchimento (para faces inferiores/paredes)
