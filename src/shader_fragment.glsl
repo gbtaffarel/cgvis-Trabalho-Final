@@ -16,14 +16,16 @@ uniform mat4 view;
 uniform mat4 projection;
 
 // Identificador que define qual objeto está sendo desenhado no momento
-#define SPHERE 0
-#define BUNNY  1
-#define PLANE  2
-#define COIN   3
-#define KEY    4
-#define BANANA 5
-#define BLOCK  6
-#define SPIKES 7
+#define SPHERE        0
+#define BUNNY         1
+#define PLANE         2
+#define COIN          3
+#define KEY           4
+#define BANANA        5
+#define BLOCK         6
+#define SPIKES        7
+#define EXIT_LOCKED   8
+#define EXIT_UNLOCKED 9
 uniform int object_id;
 
 // Parâmetros da axis-aligned bounding box (AABB) do modelo
@@ -130,9 +132,10 @@ void main()
     float V = 0.0;
 
     // Parâmetros de material (Blinn-Phong, Aula 17-18)
-    vec3  Kd0     = vec3(0.0);
-    vec3  Ks0     = vec3(0.0);
-    float q_blinn = 32.0;
+    vec3  Kd0      = vec3(0.0);
+    vec3  Ks0      = vec3(0.0);
+    vec3  emissive = vec3(0.0);
+    float q_blinn  = 32.0;
 
     if ( object_id == SPHERE )
     {
@@ -255,6 +258,28 @@ void main()
         Ks0     = vec3(0.45, 0.36, 0.36);
         q_blinn = 48.0;
     }
+    else if ( object_id == EXIT_LOCKED )
+    {
+        U = texcoords.x;
+        V = texcoords.y;
+
+        vec3 tex_mod = mix(vec3(0.85), texture(TextureImage10, vec2(U, V)).rgb + vec3(0.35), 0.35);
+        Kd0      = vec3(0.84, 0.16, 0.12) * tex_mod;
+        Ks0      = vec3(0.55, 0.28, 0.22);
+        emissive = vec3(0.10, 0.02, 0.01);
+        q_blinn  = 48.0;
+    }
+    else if ( object_id == EXIT_UNLOCKED )
+    {
+        U = texcoords.x;
+        V = texcoords.y;
+
+        vec3 tex_mod = mix(vec3(0.90), texture(TextureImage10, vec2(U, V)).rgb + vec3(0.35), 0.25);
+        Kd0      = vec3(0.12, 0.88, 0.38) * tex_mod;
+        Ks0      = vec3(0.60, 0.98, 0.65);
+        emissive = vec3(0.06, 0.26, 0.12);
+        q_blinn  = 96.0;
+    }
 
     // Modelo de iluminação Blinn-Phong (Aula 17-18, págs. 143-150 e 200)
     // Half-vectors unitários h = normalize(v + l)
@@ -272,7 +297,7 @@ void main()
     vec3 direct1 = Kd0 * I1 * lambert1 + Ks0 * I1 * spec1;
     vec3 direct2 = Kd0 * I2 * lambert2 + Ks0 * I2 * (0.35 * spec2);
 
-    color.rgb = ambient + direct1 + direct2;
+    color.rgb = ambient + direct1 + direct2 + emissive;
 
     // Tone mapping por clamping (Aula 17-18, p. 25)
     color.rgb = min(color.rgb, vec3(1.0));
