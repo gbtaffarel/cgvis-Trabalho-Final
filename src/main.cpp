@@ -270,7 +270,7 @@ int main(int argc, char* argv[])
     // Criamos uma janela do sistema operacional, com 800 colunas e 600 linhas
     // de pixels, e com título "INF01047 ...".
     GLFWwindow* window;
-    window = glfwCreateWindow(800, 600, "INF01047 - Seu Cartao - Seu Nome", NULL, NULL);
+    window = glfwCreateWindow(800, 600, "INF01047 - Kula World - Gabriel Taffarel (00297549) & Pedro Fantin (00228481)", NULL, NULL);
     if (!window)
     {
         glfwTerminate();
@@ -512,13 +512,13 @@ int main(int argc, char* argv[])
         #define BLOCK  6
         #define SPIKES 7
 
-        // Desenhamos todos os blocos 3D das plataformas do nível
+        // Desenhamos todos os blocos 3D chanfrados das plataformas do nível
         for (const GridCoord& blk : GetLevelBlocks())
         {
             glm::vec4 center = BlockCenterWorld(blk);
             model = Matrix_Translate(center.x, center.y, center.z);
             glUniformMatrix4fv(g_model_uniform, 1, GL_FALSE, glm::value_ptr(model));
-            glUniform1i(g_object_id_uniform, PLANE);
+            glUniform1i(g_object_id_uniform, BLOCK);
             DrawVirtualObject("the_cube");
         }
 
@@ -1079,68 +1079,142 @@ void BuildTrianglesAndAddToVirtualScene(ObjModel* model)
     glBindVertexArray(0);
 }
 
-// Constrói uma malha cúbica em [-1, 1]^3 com 6 faces orientadas (GL_CCW),
-// normais externas e coordenadas UV [0, 1]^2 em cada face, adicionando "the_cube"
-// em g_VirtualScene para representar os blocos de plataforma 3D.
+// Constrói uma malha cúbica chanfrada em [-1, 1]^3 com 6 faces planas,
+// 12 chanfros de aresta e 8 chanfros de canto, mantendo vértices e normais
+// independentes por faceta (sem suavizar arestas vivas, Aula 17-18 págs. 188-190)
+// e orientação CCW garantida, registrando "the_cube" em g_VirtualScene.
 void BuildCubeAndAddToVirtualScene()
 {
     GLuint vertex_array_object_id;
     glGenVertexArrays(1, &vertex_array_object_id);
     glBindVertexArray(vertex_array_object_id);
 
-    struct CubeFace
-    {
-        float v[4][3];
-        float n[3];
-    };
-
-    const CubeFace faces[6] = {
-        // +Y (Topo)
-        {{{ -1.0f,  1.0f,  1.0f }, {  1.0f,  1.0f,  1.0f }, {  1.0f,  1.0f, -1.0f }, { -1.0f,  1.0f, -1.0f }}, {  0.0f,  1.0f,  0.0f }},
-        // -Y (Base)
-        {{{ -1.0f, -1.0f, -1.0f }, {  1.0f, -1.0f, -1.0f }, {  1.0f, -1.0f,  1.0f }, { -1.0f, -1.0f,  1.0f }}, {  0.0f, -1.0f,  0.0f }},
-        // +Z (Frente)
-        {{{ -1.0f, -1.0f,  1.0f }, {  1.0f, -1.0f,  1.0f }, {  1.0f,  1.0f,  1.0f }, { -1.0f,  1.0f,  1.0f }}, {  0.0f,  0.0f,  1.0f }},
-        // -Z (Trás)
-        {{{  1.0f, -1.0f, -1.0f }, { -1.0f, -1.0f, -1.0f }, { -1.0f,  1.0f, -1.0f }, {  1.0f,  1.0f, -1.0f }}, {  0.0f,  0.0f, -1.0f }},
-        // +X (Direita)
-        {{{  1.0f, -1.0f,  1.0f }, {  1.0f, -1.0f, -1.0f }, {  1.0f,  1.0f, -1.0f }, {  1.0f,  1.0f,  1.0f }}, {  1.0f,  0.0f,  0.0f }},
-        // -X (Esquerda)
-        {{{ -1.0f, -1.0f, -1.0f }, { -1.0f, -1.0f,  1.0f }, { -1.0f,  1.0f,  1.0f }, { -1.0f,  1.0f, -1.0f }}, { -1.0f,  0.0f,  0.0f }}
-    };
-
-    const float uvs[4][2] = {
-        {0.0f, 0.0f},
-        {1.0f, 0.0f},
-        {1.0f, 1.0f},
-        {0.0f, 1.0f}
-    };
-    const int tri_verts[6] = { 0, 1, 2, 0, 2, 3 };
-
     std::vector<GLuint> indices;
     std::vector<float>  model_coefficients;
     std::vector<float>  normal_coefficients;
     std::vector<float>  texture_coefficients;
 
+    auto push_vertex = [&](glm::vec3 p, glm::vec3 n, glm::vec2 uv)
+    {
+        indices.push_back((GLuint)indices.size());
+        model_coefficients.push_back(p.x);
+        model_coefficients.push_back(p.y);
+        model_coefficients.push_back(p.z);
+        model_coefficients.push_back(1.0f);
+
+        normal_coefficients.push_back(n.x);
+        normal_coefficients.push_back(n.y);
+        normal_coefficients.push_back(n.z);
+        normal_coefficients.push_back(0.0f);
+
+        texture_coefficients.push_back(uv.x);
+        texture_coefficients.push_back(uv.y);
+    };
+
+    auto push_oriented_tri = [&](glm::vec3 p0, glm::vec3 p1, glm::vec3 p2,
+                                 glm::vec3 outward_hint,
+                                 glm::vec2 uv0, glm::vec2 uv1, glm::vec2 uv2)
+    {
+        glm::vec3 n = glm::cross(p1 - p0, p2 - p0);
+        if (glm::dot(n, outward_hint) < 0.0f)
+        {
+            std::swap(p1, p2);
+            std::swap(uv1, uv2);
+            n = -n;
+        }
+        float len = glm::length(n);
+        n = (len > 1e-6f) ? (n / len) : glm::normalize(outward_hint);
+        push_vertex(p0, n, uv0);
+        push_vertex(p1, n, uv1);
+        push_vertex(p2, n, uv2);
+    };
+
+    auto push_oriented_quad = [&](glm::vec3 p0, glm::vec3 p1, glm::vec3 p2, glm::vec3 p3,
+                                  glm::vec3 outward_hint,
+                                  glm::vec2 uv0, glm::vec2 uv1, glm::vec2 uv2, glm::vec2 uv3)
+    {
+        push_oriented_tri(p0, p1, p2, outward_hint, uv0, uv1, uv2);
+        push_oriented_tri(p0, p2, p3, outward_hint, uv0, uv2, uv3);
+    };
+
+    const float H = 1.0f;
+    const float b = 0.08f;
+    const float a = H - b; // 0.92f
+    const float u0 = 0.5f - 0.5f * a;
+    const float u1 = 0.5f + 0.5f * a;
+
+    // 1) 6 faces principais planas ([-a, a]^2 na distância H)
+    struct FaceSpec { glm::vec3 n, right, up; };
+    const FaceSpec main_faces[6] = {
+        { { 0,  1,  0}, { 1, 0,  0}, { 0, 0, -1} }, // +Y
+        { { 0, -1,  0}, { 1, 0,  0}, { 0, 0,  1} }, // -Y
+        { { 0,  0,  1}, { 1, 0,  0}, { 0, 1,  0} }, // +Z
+        { { 0,  0, -1}, {-1, 0,  0}, { 0, 1,  0} }, // -Z
+        { { 1,  0,  0}, { 0, 0, -1}, { 0, 1,  0} }, // +X
+        { {-1,  0,  0}, { 0, 0,  1}, { 0, 1,  0} }  // -X
+    };
     for (int f = 0; f < 6; ++f)
     {
-        for (int k = 0; k < 6; ++k)
+        glm::vec3 c = main_faces[f].n * H;
+        glm::vec3 r = main_faces[f].right * a;
+        glm::vec3 u = main_faces[f].up * a;
+        push_oriented_quad(
+            c - r - u, c + r - u, c + r + u, c - r + u,
+            main_faces[f].n,
+            {u0, u0}, {u1, u0}, {u1, u1}, {u0, u1}
+        );
+    }
+
+    // 2) 12 chanfros de aresta (conectando faces adjacentes sem frestas)
+    for (int s1 = -1; s1 <= 1; s1 += 2)
+    {
+        for (int s2 = -1; s2 <= 1; s2 += 2)
         {
-            int vi = tri_verts[k];
-            indices.push_back((GLuint)indices.size());
+            float f1 = (float)s1;
+            float f2 = (float)s2;
 
-            model_coefficients.push_back(faces[f].v[vi][0]);
-            model_coefficients.push_back(faces[f].v[vi][1]);
-            model_coefficients.push_back(faces[f].v[vi][2]);
-            model_coefficients.push_back(1.0f);
+            // Arestas paralelas a X
+            push_oriented_quad(
+                {-a, f1 * H, f2 * a}, { a, f1 * H, f2 * a},
+                { a, f1 * a, f2 * H}, {-a, f1 * a, f2 * H},
+                {0.0f, f1, f2},
+                {u0, 0.0f}, {u1, 0.0f}, {u1, u0}, {u0, u0}
+            );
 
-            normal_coefficients.push_back(faces[f].n[0]);
-            normal_coefficients.push_back(faces[f].n[1]);
-            normal_coefficients.push_back(faces[f].n[2]);
-            normal_coefficients.push_back(0.0f);
+            // Arestas paralelas a Y
+            push_oriented_quad(
+                {f1 * H, -a, f2 * a}, {f1 * H,  a, f2 * a},
+                {f1 * a,  a, f2 * H}, {f1 * a, -a, f2 * H},
+                {f1, 0.0f, f2},
+                {0.0f, u0}, {0.0f, u1}, {u0, u1}, {u0, u0}
+            );
 
-            texture_coefficients.push_back(uvs[vi][0]);
-            texture_coefficients.push_back(uvs[vi][1]);
+            // Arestas paralelas a Z
+            push_oriented_quad(
+                {f1 * H, f2 * a, -a}, {f1 * H, f2 * a,  a},
+                {f1 * a, f2 * H,  a}, {f1 * a, f2 * H, -a},
+                {f1, f2, 0.0f},
+                {u0, 0.0f}, {u1, 0.0f}, {u1, u0}, {u0, u0}
+            );
+        }
+    }
+
+    // 3) 8 chanfros de canto triangulares
+    for (int sx = -1; sx <= 1; sx += 2)
+    {
+        for (int sy = -1; sy <= 1; sy += 2)
+        {
+            for (int sz = -1; sz <= 1; sz += 2)
+            {
+                float fx = (float)sx, fy = (float)sy, fz = (float)sz;
+                push_oriented_tri(
+                    {fx * H, fy * a, fz * a},
+                    {fx * a, fy * H, fz * a},
+                    {fx * a, fy * a, fz * H},
+                    {fx, fy, fz},
+                    {0.0f, 0.0f}, {u0, 0.0f}, {0.0f, u0}
+                );
+            }
         }
     }
 
