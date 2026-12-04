@@ -35,6 +35,9 @@ const float  HUD_QUAD_Z       = -1.0f; // Estritamente dentro de 0 > n (-0.1) > 
 GLuint g_HudProgramID          = 0;
 GLuint g_HudVAO                = 0;
 GLuint g_HudAtlasTexID         = 0;
+GLuint g_HudAtlasSamplerID     = 0;
+GLuint g_HudFontTexID          = 0;
+GLuint g_HudFontSamplerID      = 0;
 GLint  g_hud_projection_loc    = -1;
 GLint  g_hud_model_loc         = -1;
 GLint  g_hud_uv_rect_loc       = -1;
@@ -65,34 +68,33 @@ AtlasCell GetAtlasCell(int col, int row,
     return { u0, v0, uw, vh };
 }
 
-void LoadTextureImageRGBA(const char* filename)
+void LoadTextureRGBAWithFilter(const char* filename, GLuint& out_tex, GLuint& out_sampler, GLint filter_mode)
 {
-    printf("Carregando atlas HUD \"%s\"... ", filename);
+    printf("Carregando textura HUD \"%s\"... ", filename);
     stbi_set_flip_vertically_on_load(true);
     int w = 0, h = 0, ch = 0;
     unsigned char* data = stbi_load(filename, &w, &h, &ch, 4);
     if (!data)
     {
-        fprintf(stderr, "ERROR: Cannot open HUD atlas \"%s\".\n", filename);
+        fprintf(stderr, "ERROR: Cannot open HUD texture \"%s\".\n", filename);
         std::exit(EXIT_FAILURE);
     }
     printf("OK (%dx%d RGBA).\n", w, h);
 
-    GLuint sampler_id = 0;
-    glGenTextures(1, &g_HudAtlasTexID);
-    glGenSamplers(1, &sampler_id);
+    glGenTextures(1, &out_tex);
+    glGenSamplers(1, &out_sampler);
 
-    glSamplerParameteri(sampler_id, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glSamplerParameteri(sampler_id, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glSamplerParameteri(sampler_id, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glSamplerParameteri(sampler_id, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glSamplerParameteri(out_sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(out_sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(out_sampler, GL_TEXTURE_MIN_FILTER, filter_mode);
+    glSamplerParameteri(out_sampler, GL_TEXTURE_MAG_FILTER, filter_mode);
 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glActiveTexture(GL_TEXTURE0 + HUD_TEXTURE_UNIT);
-    glBindTexture(GL_TEXTURE_2D, g_HudAtlasTexID);
+    glBindTexture(GL_TEXTURE_2D, out_tex);
     // GL_RGBA8 direto (espaço sRGB para saída 8-bit sem iluminação, Aula 17)
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
-    glBindSampler(HUD_TEXTURE_UNIT, sampler_id);
+    glBindSampler(HUD_TEXTURE_UNIT, out_sampler);
 
     stbi_image_free(data);
     glCheckError();
@@ -148,6 +150,56 @@ void DrawSpriteSubV(int col, int row, float cx, float cy, float w, float h,
     DrawQuad2D(cx, sub_cy, w, sub_h, 0.0f, true, cell, tint, 0.0f);
 }
 
+// Fonte bitmap pixelada estilo Kula World (PS1): atlas 16x6 (ASCII 32..126), amostragem GL_NEAREST
+float MeasurePixelTextWidth(const std::string& str, float char_size)
+{
+    if (str.empty()) return 0.0f;
+    float advance = char_size * 0.84f;
+    return (float)(str.size() - 1) * advance + char_size;
+}
+
+void DrawPixelText(const std::string& str, float x, float y, float char_size,
+                   glm::vec4 color, TextAlign align = TEXT_ALIGN_LEFT)
+{
+    if (str.empty()) return;
+
+    float advance = char_size * 0.84f;
+    float total_w = MeasurePixelTextWidth(str, char_size);
+    float start_x = x;
+    if (align == TEXT_ALIGN_CENTER)
+        start_x -= total_w * 0.5f;
+    else if (align == TEXT_ALIGN_RIGHT)
+        start_x -= total_w;
+
+    const float cell_u = 1.0f / 16.0f;
+    const float cell_v = 1.0f / 6.0f;
+    float shadow_off = std::max(1.5f, char_size * 0.09f);
+
+    for (size_t i = 0; i < str.size(); ++i)
+    {
+        unsigned char c = (unsigned char)str[i];
+        if (c < 32 || c > 126) c = ' ';
+        if (c == ' ') continue;
+
+        int idx = (int)c - 32;
+        int col = idx % 16;
+        int row = idx / 16;
+
+        AtlasCell cell;
+        cell.u0 = col * cell_u;
+        cell.v0 = (5 - row) * cell_v; // Flip vertical do stb_image
+        cell.uw = cell_u;
+        cell.vh = cell_v;
+
+        float cx = start_x + i * advance + char_size * 0.5f;
+        // Sombra projetada pixelada discreta
+        DrawQuad2D(cx + shadow_off, y - shadow_off, char_size, char_size, 0.0f,
+                   true, cell, glm::vec4(0.02f, 0.02f, 0.05f, 0.72f * color.a), 1.0f);
+        // Glifo colorido com contorno escuro embutido no atlas
+        DrawQuad2D(cx, y, char_size, char_size, 0.0f, true, cell, color, 0.0f);
+    }
+}
+
 } // namespace
 
 void Hud_ReloadShaders()
@@ -175,7 +227,9 @@ void Hud_ReloadShaders()
 void Hud_Init()
 {
     Hud_ReloadShaders();
-    LoadTextureImageRGBA("../../data/texture/hud_atlas.png");
+    LoadTextureRGBAWithFilter("../../data/texture/hud_atlas.png", g_HudAtlasTexID, g_HudAtlasSamplerID, GL_LINEAR);
+    // GL_NEAREST (Nearest Neighbor, Aula 20) preserva a nitidez pixelada da fonte estilo PS1
+    LoadTextureRGBAWithFilter("../../data/texture/hud_font_pixel.png", g_HudFontTexID, g_HudFontSamplerID, GL_NEAREST);
 
     // Quad unitário centrado em [-0.5, 0.5]^2 (orientação CCW)
     static const float quad_pos[] = {
@@ -262,6 +316,7 @@ void Hud_Render(GLFWwindow* /*window*/, const HudState& hud, float screen_ratio,
     glUniformMatrix4fv(g_hud_projection_loc, 1, GL_FALSE, glm::value_ptr(ortho));
     glActiveTexture(GL_TEXTURE0 + HUD_TEXTURE_UNIT);
     glBindTexture(GL_TEXTURE_2D, g_HudAtlasTexID);
+    glBindSampler(HUD_TEXTURE_UNIT, g_HudAtlasSamplerID);
     glBindVertexArray(g_HudVAO);
 
     // 1) TOPO CENTRAL — Ampulheta (Tempo restante, estilo Kula World)
@@ -368,7 +423,7 @@ void Hud_Render(GLFWwindow* /*window*/, const HudState& hud, float screen_ratio,
     if (!hud.status_message.empty() && hud.status_timer > 0.0f)
     {
         banner_alpha = (hud.status_timer < 0.35f) ? (hud.status_timer / 0.35f) : 1.0f;
-        float text_w = TextRendering_MeasureStringWidthOrtho(hud.status_message, 1.25f);
+        float text_w = MeasurePixelTextWidth(hud.status_message, 17.0f);
         float box_w = std::max(260.0f, text_w + 42.0f);
         float box_h = 38.0f;
         float box_y = virt_h - 166.0f;
@@ -377,7 +432,7 @@ void Hud_Render(GLFWwindow* /*window*/, const HudState& hud, float screen_ratio,
     }
 
     // 5) PAINEL MODAL CENTRALIZADO DE AJUDA DE CONTROLES [H] (sem sobrepor ampulheta, banner ou debug)
-    float help_pw = std::min(540.0f, virt_w - 40.0f);
+    float help_pw = std::min(550.0f, virt_w - 40.0f);
     float help_ph = 216.0f;
     float help_px = virt_w * 0.5f;
     float help_py = virt_h * 0.48f;
@@ -389,13 +444,12 @@ void Hud_Render(GLFWwindow* /*window*/, const HudState& hud, float screen_ratio,
                    glm::vec4(0.05f, 0.08f, 0.14f, 0.86f));
     }
 
-    glBindVertexArray(0);
-    glUseProgram(0);
-    glDisable(GL_BLEND);
-
     // =========================================================================
-    // PASSE 2 DA HUD: TEXTOS COLORIDOS E COM DROP SHADOW (alinhados no espaço 2D)
+    // PASSE 2 DA HUD: FONTE PIXELADA ESTILO KULA WORLD (PS1, GL_NEAREST)
     // =========================================================================
+    glActiveTexture(GL_TEXTURE0 + HUD_TEXTURE_UNIT);
+    glBindTexture(GL_TEXTURE_2D, g_HudFontTexID);
+    glBindSampler(HUD_TEXTURE_UNIT, g_HudFontSamplerID);
 
     // Timer numérico centralizado logo abaixo da ampulheta
     int secs = (int)std::ceil(hud.time_remaining);
@@ -407,10 +461,9 @@ void Hud_Render(GLFWwindow* /*window*/, const HudState& hud, float screen_ratio,
                         : (hud.time_remaining <= 30.0f
                                ? glm::vec4(1.0f, 0.82f, 0.28f, 1.0f)
                                : glm::vec4(0.98f, 0.98f, 1.0f, 1.0f));
-    TextRendering_PrintStringOrtho(timer_buf, hg_cx, hg_cy - 68.0f, virt_w, virt_h,
-                                   1.25f, timer_col, TEXT_ALIGN_CENTER, true);
+    DrawPixelText(timer_buf, hg_cx, hg_cy - 62.0f, 20.0f, timer_col, TEXT_ALIGN_CENTER);
 
-    // Placar Inferior Central: Score atual (dourado) acima da Meta/Recorde (prata), como nas imagens de referência
+    // Placar Inferior Central: Score atual (dourado) acima da Meta/Recorde (prata), estilo PS1
     float score_pop = (hud.score_pop_timer > 0.0f)
                     ? (1.0f + 0.18f * std::sin((hud.score_pop_timer / 0.30f) * 3.14159265f))
                     : 1.0f;
@@ -419,19 +472,16 @@ void Hud_Render(GLFWwindow* /*window*/, const HudState& hud, float screen_ratio,
     snprintf(score_buf, sizeof(score_buf), "%d", hud.score);
     snprintf(target_buf, sizeof(target_buf), "%d", hud.target_score);
 
-    TextRendering_PrintStringOrtho(score_buf, virt_w * 0.5f, 66.0f, virt_w, virt_h,
-                                   2.35f * score_pop, glm::vec4(1.0f, 0.84f, 0.18f, 1.0f),
-                                   TEXT_ALIGN_CENTER, true);
-    TextRendering_PrintStringOrtho(target_buf, virt_w * 0.5f, 26.0f, virt_w, virt_h,
-                                   1.75f, glm::vec4(0.76f, 0.79f, 0.84f, 1.0f),
-                                   TEXT_ALIGN_CENTER, true);
+    DrawPixelText(score_buf, virt_w * 0.5f, 74.0f, 36.0f * score_pop,
+                  glm::vec4(1.0f, 0.84f, 0.18f, 1.0f), TEXT_ALIGN_CENTER);
+    DrawPixelText(target_buf, virt_w * 0.5f, 32.0f, 26.0f,
+                  glm::vec4(0.78f, 0.82f, 0.88f, 1.0f), TEXT_ALIGN_CENTER);
 
     // Contador compacto de moedas ao lado do ícone de moeda (canto inferior direito)
     char coins_buf[24];
     snprintf(coins_buf, sizeof(coins_buf), "%d/%d", hud.coins_collected, hud.total_coins);
-    TextRendering_PrintStringOrtho(coins_buf, coin_icon_x + 22.0f, coin_y - 8.0f, virt_w, virt_h,
-                                   1.20f, glm::vec4(1.0f, 0.90f, 0.42f, 1.0f),
-                                   TEXT_ALIGN_LEFT, true);
+    DrawPixelText(coins_buf, coin_icon_x + 22.0f, coin_y, 18.0f,
+                  glm::vec4(1.0f, 0.90f, 0.42f, 1.0f), TEXT_ALIGN_LEFT);
 
     // Texto do banner contextual
     if (banner_alpha > 0.01f)
@@ -442,37 +492,39 @@ void Hud_Render(GLFWwindow* /*window*/, const HudState& hud, float screen_ratio,
         else if (hud.level_completed)
             msg_col = glm::vec4(0.45f, 1.0f, 0.62f, banner_alpha);
 
-        TextRendering_PrintStringOrtho(hud.status_message, virt_w * 0.5f, virt_h - 174.0f,
-                                       virt_w, virt_h, 1.25f, msg_col, TEXT_ALIGN_CENTER, true);
+        DrawPixelText(hud.status_message, virt_w * 0.5f, virt_h - 166.0f, 17.0f, msg_col, TEXT_ALIGN_CENTER);
     }
 
     // Dica compacta no canto superior esquerdo e painel centralizado [H] quando ativo
     const char* top_hint = show_controls_help ? "[H] Fechar Ajuda  [F3] Debug" : "[H] Controles  [F3] Debug";
-    TextRendering_PrintStringOrtho(top_hint, 18.0f, virt_h - 32.0f,
-                                   virt_w, virt_h, 0.88f, glm::vec4(0.95f, 0.97f, 1.0f, 0.82f),
-                                   TEXT_ALIGN_LEFT, true);
+    DrawPixelText(top_hint, 18.0f, virt_h - 26.0f, 13.0f,
+                  glm::vec4(0.95f, 0.97f, 1.0f, 0.86f), TEXT_ALIGN_LEFT);
 
     if (show_controls_help)
     {
         const char* cam_names[3] = { "3a Pessoa", "1a Pessoa", "Orbital Mouse" };
         const char* cam_label = (camera_mode >= 0 && camera_mode < 3) ? cam_names[camera_mode] : "3a Pessoa";
         char cam_line[64];
-        snprintf(cam_line, sizeof(cam_line), "[C] Camera (%s)   [Q/E] Orbitar", cam_label);
+        snprintf(cam_line, sizeof(cam_line), "[C] Camera (%s)  [Q/E] Orbitar", cam_label);
 
         float lx = help_px - help_pw * 0.5f + 22.0f;
-        float top_y = help_py + help_ph * 0.5f - 34.0f;
+        float top_y = help_py + help_ph * 0.5f - 28.0f;
         float step = 26.0f;
         glm::vec4 title_col(1.0f, 0.86f, 0.28f, 1.0f);
         glm::vec4 body_col(0.92f, 0.95f, 1.0f, 1.0f);
 
-        TextRendering_PrintStringOrtho("CONTROLES - KULA WORLD", help_px, top_y, virt_w, virt_h, 1.15f, title_col, TEXT_ALIGN_CENTER, true);
-        TextRendering_PrintStringOrtho("[W/UP] Avancar        [S/DOWN] Recuar", lx, top_y - 1.1f * step, virt_w, virt_h, 0.98f, body_col, TEXT_ALIGN_LEFT, true);
-        TextRendering_PrintStringOrtho("[A/LEFT] Girar -90    [D/RIGHT] Girar +90", lx, top_y - 2.1f * step, virt_w, virt_h, 0.98f, body_col, TEXT_ALIGN_LEFT, true);
-        TextRendering_PrintStringOrtho("[SPACE] Saltar (Curva Bezier)", lx, top_y - 3.1f * step, virt_w, virt_h, 0.98f, body_col, TEXT_ALIGN_LEFT, true);
-        TextRendering_PrintStringOrtho(cam_line, lx, top_y - 4.1f * step, virt_w, virt_h, 0.98f, body_col, TEXT_ALIGN_LEFT, true);
-        TextRendering_PrintStringOrtho("[BACKSPACE] Reiniciar  [R] Shaders  [P/O] Proj", lx, top_y - 5.1f * step, virt_w, virt_h, 0.98f, body_col, TEXT_ALIGN_LEFT, true);
-        TextRendering_PrintStringOrtho("[H] Fechar Ajuda  [F2] HUD  [F3] Debug", help_px, top_y - 6.2f * step, virt_w, virt_h, 0.95f, glm::vec4(0.75f, 0.88f, 1.0f, 1.0f), TEXT_ALIGN_CENTER, true);
+        DrawPixelText("CONTROLES - KULA WORLD", help_px, top_y, 17.0f, title_col, TEXT_ALIGN_CENTER);
+        DrawPixelText("[W/UP] Avancar       [S/DOWN] Recuar", lx, top_y - 1.15f * step, 14.0f, body_col, TEXT_ALIGN_LEFT);
+        DrawPixelText("[A/LEFT] Girar -90   [D/RIGHT] Girar +90", lx, top_y - 2.15f * step, 14.0f, body_col, TEXT_ALIGN_LEFT);
+        DrawPixelText("[SPACE] Saltar (Curva Bezier)", lx, top_y - 3.15f * step, 14.0f, body_col, TEXT_ALIGN_LEFT);
+        DrawPixelText(cam_line, lx, top_y - 4.15f * step, 14.0f, body_col, TEXT_ALIGN_LEFT);
+        DrawPixelText("[BACKSPACE] Reset [R] Shaders [P/O] Proj", lx, top_y - 5.15f * step, 14.0f, body_col, TEXT_ALIGN_LEFT);
+        DrawPixelText("[H] Fechar Ajuda  [F2] HUD  [F3] Debug", help_px, top_y - 6.25f * step, 13.0f, glm::vec4(0.75f, 0.88f, 1.0f, 1.0f), TEXT_ALIGN_CENTER);
     }
+
+    glBindVertexArray(0);
+    glUseProgram(0);
+    glDisable(GL_BLEND);
 
     // Restaura estado do pipeline 3D
     glEnable(GL_CULL_FACE);
