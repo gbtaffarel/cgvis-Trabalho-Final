@@ -6,6 +6,7 @@ in vec4 normal;
 
 // Posição do vértice atual no sistema de coordenadas local do modelo.
 in vec4 position_model;
+in vec4 position_light_space;
 
 // Coordenadas de textura obtidas do arquivo OBJ (se existirem!)
 in vec2 texcoords;
@@ -46,6 +47,17 @@ uniform sampler2D TextureImage9;
 uniform sampler2D TextureImage10;
 uniform sampler2D TextureImage11;
 uniform sampler2D TextureImage12;
+uniform samplerCube SkyboxCubeMap;
+uniform sampler2D ShadowMap;
+
+// Fontes de luz pontuais temporárias para brilhos coloridos na coleta (SPEC.md / Aula 17-18)
+#define MAX_FLASH_LIGHTS 4
+uniform int   num_flash_lights;
+uniform vec4  flash_light_pos[MAX_FLASH_LIGHTS];
+uniform vec3  flash_light_color[MAX_FLASH_LIGHTS];
+uniform float flash_light_intensity[MAX_FLASH_LIGHTS];
+uniform vec3  ball_glow_color;
+uniform float ball_glow_intensity;
 
 // O valor de saída ("out") de um Fragment Shader é a cor final do fragmento.
 out vec4 color;
@@ -104,6 +116,34 @@ vec4 PerturbNormalFromMap(vec3 geom_n, vec3 world_p, vec2 uv, vec3 map_rgb, floa
     return vec4(perturbed, 0.0);
 }
 
+// Avalia fator de sombra [0, 1] via Shadow Map com filtragem PCF 3x3
+float ComputeShadowFactor(vec4 pos_ls, vec4 n_world, vec4 l_dir)
+{
+    float ndotl = dot(n_world, l_dir);
+    if (ndotl <= 0.0)
+        return 0.0;
+
+    vec3 proj = pos_ls.xyz / max(pos_ls.w, 1e-6);
+    proj = proj * 0.5 + 0.5;
+
+    if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0)
+        return 0.0;
+
+    float bias = max(0.0045 * (1.0 - ndotl), 0.0012);
+    vec2 texel_size = 1.0 / vec2(textureSize(ShadowMap, 0));
+
+    float shadow = 0.0;
+    for (int x = -1; x <= 1; ++x)
+    {
+        for (int y = -1; y <= 1; ++y)
+        {
+            float pcf_depth = texture(ShadowMap, proj.xy + vec2(float(x), float(y)) * texel_size).r;
+            shadow += (proj.z - bias > pcf_depth) ? 1.0 : 0.0;
+        }
+    }
+    return shadow / 9.0;
+}
+
 void main()
 {
     // Posição da câmera via inversa da matriz view (Aula 08)
@@ -131,11 +171,13 @@ void main()
     float U = 0.0;
     float V = 0.0;
 
-    // Parâmetros de material (Blinn-Phong, Aula 17-18)
-    vec3  Kd0      = vec3(0.0);
-    vec3  Ks0      = vec3(0.0);
-    vec3  emissive = vec3(0.0);
-    float q_blinn  = 32.0;
+    // Parâmetros de material (Blinn-Phong + Reflection Mapping do Skybox, Aulas 17-18 e 21)
+    vec3  Kd0        = vec3(0.0);
+    vec3  Ks0        = vec3(0.0);
+    vec3  emissive   = vec3(0.0);
+    float q_blinn    = 32.0;
+    float env_factor = 0.0;
+    vec3  env_tint   = vec3(1.0);
 
     if ( object_id == SPHERE )
     {
@@ -168,10 +210,18 @@ void main()
         if (seam > 0.485 && V >= 0.13 && V <= 0.87)
             stripe_color *= 0.86;
 
-        // Aspecto plástico polido (dielétrico: especular branco intenso e concentrado)
-        Kd0     = stripe_color;
-        Ks0     = vec3(0.72, 0.72, 0.74);
-        q_blinn = 128.0;
+        // Aspecto plástico polido (dielétrico: especular branco intenso + leve Fresnel ambiental)
+        Kd0        = stripe_color;
+        Ks0        = vec3(0.72, 0.72, 0.74);
+        q_blinn    = 128.0;
+        env_factor = 0.14;
+        env_tint   = vec3(1.0, 1.0, 1.0);
+
+        if (ball_glow_intensity > 0.001)
+        {
+            float rim = pow(1.0 - max(0.0, dot(n.xyz, v.xyz)), 1.8);
+            emissive += ball_glow_color * ball_glow_intensity * (0.28 + 0.95 * rim);
+        }
     }
     else if ( object_id == BUNNY )
     {
@@ -203,10 +253,12 @@ void main()
 
         vec3 albedo = texture(TextureImage2, vec2(U, V)).rgb;
         float rough = texture(TextureImage8, vec2(U, V)).r;
-        // Metal dourado: difusa contida + especular tingido pelo metal
-        Kd0     = albedo * 0.78;
-        Ks0     = mix(vec3(1.0, 0.85, 0.40), albedo * 1.45, 0.6) * (1.25 - 0.55 * rough);
-        q_blinn = mix(96.0, 28.0, rough);
+        // Metal dourado: difusa contida + especular e reflexão ambiental tingidos pelo metal (Aula 21)
+        Kd0        = albedo * 0.76;
+        Ks0        = mix(vec3(1.0, 0.85, 0.40), albedo * 1.45, 0.6) * (1.25 - 0.55 * rough);
+        q_blinn    = mix(96.0, 28.0, rough);
+        env_factor = 0.34 * (1.0 - 0.45 * rough);
+        env_tint   = mix(vec3(1.0, 0.86, 0.42), albedo, 0.5);
     }
     else if ( object_id == KEY )
     {
@@ -215,10 +267,12 @@ void main()
 
         vec3 albedo = texture(TextureImage3, vec2(U, V)).rgb;
         float rough = texture(TextureImage8, vec2(U, V)).r;
-        // Metal dourado polido com brilho alto
-        Kd0     = albedo * 0.82;
-        Ks0     = mix(vec3(1.0, 0.90, 0.45), albedo * 1.5, 0.6) * (1.30 - 0.45 * rough);
-        q_blinn = mix(112.0, 36.0, rough);
+        // Metal dourado polido com brilho alto e reflexão do Skybox
+        Kd0        = albedo * 0.80;
+        Ks0        = mix(vec3(1.0, 0.90, 0.45), albedo * 1.5, 0.6) * (1.30 - 0.45 * rough);
+        q_blinn    = mix(112.0, 36.0, rough);
+        env_factor = 0.38 * (1.0 - 0.4 * rough);
+        env_tint   = mix(vec3(1.0, 0.90, 0.48), albedo, 0.5);
     }
     else if ( object_id == BANANA )
     {
@@ -292,12 +346,47 @@ void main()
     float spec1 = pow(max(0.0, dot(n, h1)), q_blinn);
     float spec2 = pow(max(0.0, dot(n, h2)), q_blinn);
 
+    // Reflection Mapping com o Environment Cube no infinito (Aula 21, págs. 26-36)
+    vec3 env_refl = vec3(0.0);
+    if (env_factor > 0.0)
+    {
+        vec3 refl_dir = reflect(-v.xyz, n.xyz);
+        vec3 env_sample = texture(SkyboxCubeMap, refl_dir).rgb;
+        float fresnel = mix(0.35, 1.0, pow(1.0 - max(0.0, dot(n.xyz, v.xyz)), 3.0));
+        env_refl = env_sample * env_tint * env_factor * fresnel;
+    }
+
+    // Fontes pontuais temporárias dos brilhos coloridos de coleta com decaimento quadrático (Aula 17-18)
+    vec3 flash_contrib = vec3(0.0);
+    for (int i = 0; i < MAX_FLASH_LIGHTS; ++i)
+    {
+        if (i >= num_flash_lights)
+            break;
+
+        vec3 to_light = flash_light_pos[i].xyz - p.xyz;
+        float dist = length(to_light);
+        vec4 lf = vec4(to_light / max(dist, 1e-4), 0.0);
+        vec4 hf = vec4(normalize((v + lf).xyz), 0.0);
+
+        float atten = flash_light_intensity[i] / (1.0 + 0.35 * dist + 0.45 * dist * dist);
+        float diff_f = max(0.0, dot(n, lf));
+        float spec_f = pow(max(0.0, dot(n, hf)), q_blinn);
+        flash_contrib += (Kd0 * diff_f + Ks0 * spec_f) * flash_light_color[i] * atten;
+    }
+
+    // Sombras projetadas por bola e itens exclusivamente sobre as plataformas (SPEC.md)
+    float shadow = 0.0;
+    if (object_id == BLOCK || object_id == PLANE)
+    {
+        shadow = ComputeShadowFactor(position_light_space, n, l);
+    }
+
     // Termo ambiente somado uma única vez fora do somatório das fontes de luz
     vec3 ambient = Kd0 * Ia;
-    vec3 direct1 = Kd0 * I1 * lambert1 + Ks0 * I1 * spec1;
+    vec3 direct1 = (1.0 - 0.68 * shadow) * (Kd0 * I1 * lambert1 + Ks0 * I1 * spec1);
     vec3 direct2 = Kd0 * I2 * lambert2 + Ks0 * I2 * (0.35 * spec2);
 
-    color.rgb = ambient + direct1 + direct2 + emissive;
+    color.rgb = ambient + direct1 + direct2 + flash_contrib + env_refl + emissive;
 
     // Tone mapping por clamping (Aula 17-18, p. 25)
     color.rgb = min(color.rgb, vec3(1.0));

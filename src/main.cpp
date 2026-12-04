@@ -119,6 +119,12 @@ void PopMatrix(glm::mat4& M);
 void BuildTrianglesAndAddToVirtualScene(ObjModel*); // Constrói representação de um ObjModel como malha de triângulos para renderização
 void BuildCubeAndAddToVirtualScene(); // Constrói malha de cubo unitário [-1,1]^3 para os blocos das plataformas
 void BuildExitMeshAndAddToVirtualScene(); // Constrói malha do portal/placa "Exit" rotativa
+void InitSkybox(); // Carrega o Cube Map do Skybox (Aula 21) e cria o VAO cúbico
+void LoadSkyboxShaders(); // Carrega os shaders dedicados do Skybox
+void DrawSkybox(const glm::mat4& view); // Desenha o Skybox no infinito após a cena opaca
+void InitShadowMap(); // Cria FBO e textura de profundidade para sombras projetadas
+void LoadShadowShaders(); // Carrega shaders do passe de profundidade (Shadow Mapping)
+void RenderShadowPass(GLFWwindow* window, float current_time, const glm::mat4& light_space_matrix); // Passe 1 de sombra
 void ComputeNormals(ObjModel* model); // Computa normais de um ObjModel, caso não existam.
 void LoadShadersFromFiles(); // Carrega os shaders de vértice e fragmento, criando um programa de GPU
 void LoadTextureImage(const char* filename, bool is_srgb = true); // Função que carrega imagens de textura
@@ -230,9 +236,48 @@ GLint g_projection_uniform;
 GLint g_object_id_uniform;
 GLint g_bbox_min_uniform;
 GLint g_bbox_max_uniform;
+GLint g_num_flash_lights_uniform = -1;
+GLint g_flash_light_pos_uniform = -1;
+GLint g_flash_light_color_uniform = -1;
+GLint g_flash_light_intensity_uniform = -1;
+GLint g_ball_glow_color_uniform = -1;
+GLint g_ball_glow_intensity_uniform = -1;
+
+// Fontes de luz pontuais temporárias disparadas na coleta de itens (SPEC.md / Aula 17-18)
+const int MAX_FLASH_LIGHTS = 4;
+struct CollectionFlashLight
+{
+    glm::vec4 position;
+    glm::vec3 color;
+    float timer;
+    float duration;
+    float peak_intensity;
+};
+std::vector<CollectionFlashLight> g_FlashLights;
+glm::vec3 g_BallGlowColor(1.0f, 0.90f, 0.35f);
+float g_BallGlowTimer = 0.0f;
+float g_BallGlowDuration = 0.65f;
 
 // Número de texturas carregadas pela função LoadTextureImage()
 GLuint g_NumLoadedTextures = 0;
+
+// Recursos do Skybox (Cube Map, unidade de textura 13)
+const GLuint SKYBOX_TEXTURE_UNIT = 13;
+GLuint g_SkyboxProgramID = 0;
+GLint  g_skybox_view_uniform = -1;
+GLint  g_skybox_projection_uniform = -1;
+GLuint g_SkyboxVAO = 0;
+GLuint g_SkyboxCubeMapID = 0;
+
+// Recursos do Shadow Mapping (FBO + depth texture na unidade 14)
+const GLuint  SHADOW_TEXTURE_UNIT = 14;
+const GLsizei SHADOW_MAP_SIZE = 2048;
+GLuint g_ShadowFBO = 0;
+GLuint g_ShadowDepthMap = 0;
+GLuint g_ShadowProgramID = 0;
+GLint  g_shadow_light_space_uniform = -1;
+GLint  g_shadow_model_uniform = -1;
+GLint  g_light_space_uniform = -1;
 
 // Estado global da bola, do nível e controles de movimentação/câmera
 BallState  g_Ball;
@@ -379,7 +424,10 @@ int main(int argc, char* argv[])
         BuildTrianglesAndAddToVirtualScene(&model);
     }
 
-    // Inicializamos o código para renderização de texto.
+    // Inicializamos o Skybox (Cube Map, Aula 21), Shadow Map FBO e renderização de texto.
+    glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+    InitSkybox();
+    InitShadowMap();
     TextRendering_Init();
 
     // Habilitamos o Z-buffer. Veja slides 104-116 do documento Aula_09_Projecoes.pdf.
@@ -419,11 +467,51 @@ int main(int argc, char* argv[])
 
         // Atualizamos temporizador e testes de intersecção com moedas, chaves, bananas, espinhos e saída
         UpdateLevelGameplay(g_Game, g_Ball, prev_ball_pos, dt);
+
+        // Consome eventos de coleta para disparar luzes pontuais coloridas e brilho na bola
+        for (const CollectEvent& ev : g_Game.recent_events)
+        {
+            CollectionFlashLight fl;
+            fl.position = ev.position_world;
+            fl.color = ev.color;
+            fl.duration = (ev.type == OBJ_KEY || ev.type == OBJ_EXIT) ? 0.95f : 0.70f;
+            fl.timer = fl.duration;
+            fl.peak_intensity = (ev.type == OBJ_KEY || ev.type == OBJ_EXIT) ? 3.4f : 2.6f;
+            if ((int)g_FlashLights.size() >= MAX_FLASH_LIGHTS)
+                g_FlashLights.erase(g_FlashLights.begin());
+            g_FlashLights.push_back(fl);
+
+            g_BallGlowColor = ev.color;
+            g_BallGlowDuration = fl.duration;
+            g_BallGlowTimer = fl.duration;
+        }
         g_Game.recent_events.clear();
+
+        // Atualiza decaimento temporal dos brilhos de coleta baseado em Delta t (Aula 24)
+        for (size_t i = 0; i < g_FlashLights.size(); )
+        {
+            g_FlashLights[i].timer -= dt;
+            if (g_FlashLights[i].timer <= 0.0f)
+                g_FlashLights.erase(g_FlashLights.begin() + i);
+            else
+                ++i;
+        }
+        if (g_BallGlowTimer > 0.0f)
+            g_BallGlowTimer = std::max(0.0f, g_BallGlowTimer - dt);
 
         // Aqui executamos as operações de renderização
 
-        // Definimos a cor do "fundo" do framebuffer (azul celeste inspirado no Kula World)
+        // Passe 1 (Shadow Mapping): renderizamos bola e itens (exceto plataformas) no depth map da luz principal
+        glm::vec4 main_light_dir = glm::vec4(0.65f, 1.0f, 0.55f, 0.0f);
+        main_light_dir = main_light_dir / norm(main_light_dir);
+        glm::vec4 level_center(2.0f, 2.0f, -9.0f, 1.0f);
+        glm::vec4 light_pos = level_center + 24.0f * main_light_dir;
+        glm::mat4 light_view = Matrix_Camera_View(light_pos, level_center - light_pos, glm::vec4(0.0f, 1.0f, 0.0f, 0.0f));
+        glm::mat4 light_proj = Matrix_Orthographic(-18.0f, 18.0f, -18.0f, 18.0f, -1.0f, -55.0f);
+        glm::mat4 light_space_matrix = light_proj * light_view;
+        RenderShadowPass(window, current_time, light_space_matrix);
+
+        // Definimos a cor do "fundo" do framebuffer (fallback antes do Skybox)
         //           R     G     B     A
         glClearColor(0.32f, 0.56f, 0.85f, 1.0f);
 
@@ -434,6 +522,9 @@ int main(int argc, char* argv[])
         // Pedimos para a GPU utilizar o programa de GPU criado acima (contendo
         // os shaders de vértice e fragmentos).
         glUseProgram(g_GpuProgramID);
+        glUniformMatrix4fv(g_light_space_uniform, 1, GL_FALSE, glm::value_ptr(light_space_matrix));
+        glActiveTexture(GL_TEXTURE0 + SHADOW_TEXTURE_UNIT);
+        glBindTexture(GL_TEXTURE_2D, g_ShadowDepthMap);
 
         // Definição dos parâmetros da câmera conforme o modo selecionado (tecla C)
         glm::vec4 camera_position_c;
@@ -516,6 +607,29 @@ int main(int argc, char* argv[])
         glUniformMatrix4fv(g_view_uniform       , 1 , GL_FALSE , glm::value_ptr(view));
         glUniformMatrix4fv(g_projection_uniform , 1 , GL_FALSE , glm::value_ptr(projection));
 
+        // Enviamos as luzes pontuais temporárias de coleta e o brilho da bola
+        glm::vec4 flash_pos[MAX_FLASH_LIGHTS];
+        glm::vec3 flash_col[MAX_FLASH_LIGHTS];
+        float     flash_int[MAX_FLASH_LIGHTS];
+        int active_flashes = (int)std::min(g_FlashLights.size(), (size_t)MAX_FLASH_LIGHTS);
+        for (int i = 0; i < active_flashes; ++i)
+        {
+            float t_norm = g_FlashLights[i].timer / std::max(g_FlashLights[i].duration, 1e-4f);
+            flash_pos[i] = g_FlashLights[i].position;
+            flash_col[i] = g_FlashLights[i].color;
+            flash_int[i] = g_FlashLights[i].peak_intensity * (t_norm * t_norm);
+        }
+        glUniform1i(g_num_flash_lights_uniform, active_flashes);
+        if (active_flashes > 0)
+        {
+            glUniform4fv(g_flash_light_pos_uniform, active_flashes, glm::value_ptr(flash_pos[0]));
+            glUniform3fv(g_flash_light_color_uniform, active_flashes, glm::value_ptr(flash_col[0]));
+            glUniform1fv(g_flash_light_intensity_uniform, active_flashes, flash_int);
+        }
+        float glow_t = (g_BallGlowDuration > 1e-4f) ? (g_BallGlowTimer / g_BallGlowDuration) : 0.0f;
+        glUniform3fv(g_ball_glow_color_uniform, 1, glm::value_ptr(g_BallGlowColor));
+        glUniform1f(g_ball_glow_intensity_uniform, glow_t * glow_t);
+
         #define SPHERE        0
         #define BUNNY         1
         #define PLANE         2
@@ -583,9 +697,13 @@ int main(int argc, char* argv[])
             }
         }
 
+        if(displaySamples) DisplaySampleObjects(model);
+
+        // Desenhamos o Skybox (Environment Cube no infinito) com GL_LEQUAL antes da HUD
+        DrawSkybox(view);
+
         // Imprimimos na tela informações de estado e controles da bola
         TextRendering_ShowBallHUD(window);
-        if(displaySamples) DisplaySampleObjects(model);
 
         // Imprimimos na tela os ângulos de Euler que controlam a rotação do
         // terceiro cubo.
@@ -813,10 +931,17 @@ void LoadShadersFromFiles()
     // (GPU)! Veja arquivo "shader_vertex.glsl" e "shader_fragment.glsl".
     g_model_uniform      = glGetUniformLocation(g_GpuProgramID, "model"); // Variável da matriz "model"
     g_view_uniform       = glGetUniformLocation(g_GpuProgramID, "view"); // Variável da matriz "view" em shader_vertex.glsl
-    g_projection_uniform = glGetUniformLocation(g_GpuProgramID, "projection"); // Variável da matriz "projection" em shader_vertex.glsl
-    g_object_id_uniform  = glGetUniformLocation(g_GpuProgramID, "object_id"); // Variável "object_id" em shader_fragment.glsl
-    g_bbox_min_uniform   = glGetUniformLocation(g_GpuProgramID, "bbox_min");
-    g_bbox_max_uniform   = glGetUniformLocation(g_GpuProgramID, "bbox_max");
+    g_projection_uniform            = glGetUniformLocation(g_GpuProgramID, "projection"); // Variável da matriz "projection" em shader_vertex.glsl
+    g_light_space_uniform           = glGetUniformLocation(g_GpuProgramID, "light_space_matrix");
+    g_object_id_uniform             = glGetUniformLocation(g_GpuProgramID, "object_id"); // Variável "object_id" em shader_fragment.glsl
+    g_bbox_min_uniform              = glGetUniformLocation(g_GpuProgramID, "bbox_min");
+    g_bbox_max_uniform              = glGetUniformLocation(g_GpuProgramID, "bbox_max");
+    g_num_flash_lights_uniform      = glGetUniformLocation(g_GpuProgramID, "num_flash_lights");
+    g_flash_light_pos_uniform       = glGetUniformLocation(g_GpuProgramID, "flash_light_pos");
+    g_flash_light_color_uniform     = glGetUniformLocation(g_GpuProgramID, "flash_light_color");
+    g_flash_light_intensity_uniform = glGetUniformLocation(g_GpuProgramID, "flash_light_intensity");
+    g_ball_glow_color_uniform       = glGetUniformLocation(g_GpuProgramID, "ball_glow_color");
+    g_ball_glow_intensity_uniform   = glGetUniformLocation(g_GpuProgramID, "ball_glow_intensity");
 
     // Variáveis em "shader_fragment.glsl" para acesso das imagens de textura
     glUseProgram(g_GpuProgramID);
@@ -833,7 +958,216 @@ void LoadShadersFromFiles()
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage10"), 10);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage11"), 11);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage12"), 12);
+    glUniform1i(glGetUniformLocation(g_GpuProgramID, "SkyboxCubeMap"), SKYBOX_TEXTURE_UNIT);
+    glUniform1i(glGetUniformLocation(g_GpuProgramID, "ShadowMap"), SHADOW_TEXTURE_UNIT);
     glUseProgram(0);
+
+    LoadSkyboxShaders();
+    LoadShadowShaders();
+}
+
+void LoadSkyboxShaders()
+{
+    GLuint vs = LoadShader_Vertex("../../src/shader_skybox_vertex.glsl");
+    GLuint fs = LoadShader_Fragment("../../src/shader_skybox_fragment.glsl");
+    if (g_SkyboxProgramID != 0)
+        glDeleteProgram(g_SkyboxProgramID);
+
+    g_SkyboxProgramID = CreateGpuProgram(vs, fs);
+    g_skybox_view_uniform = glGetUniformLocation(g_SkyboxProgramID, "view");
+    g_skybox_projection_uniform = glGetUniformLocation(g_SkyboxProgramID, "projection");
+
+    glUseProgram(g_SkyboxProgramID);
+    glUniform1i(glGetUniformLocation(g_SkyboxProgramID, "SkyboxCubeMap"), SKYBOX_TEXTURE_UNIT);
+    glUseProgram(0);
+}
+
+void InitSkybox()
+{
+    const char* faces[6] = {
+        "../../data/texture/skybox/px.png",
+        "../../data/texture/skybox/nx.png",
+        "../../data/texture/skybox/py.png",
+        "../../data/texture/skybox/ny.png",
+        "../../data/texture/skybox/pz.png",
+        "../../data/texture/skybox/nz.png"
+    };
+
+    glGenTextures(1, &g_SkyboxCubeMapID);
+    glActiveTexture(GL_TEXTURE0 + SKYBOX_TEXTURE_UNIT);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, g_SkyboxCubeMapID);
+
+    // Em Cube Maps OpenGL, as faces NÃO devem ser invertidas verticalmente
+    stbi_set_flip_vertically_on_load(false);
+    for (int i = 0; i < 6; ++i)
+    {
+        int w = 0, h = 0, ch = 0;
+        unsigned char* data = stbi_load(faces[i], &w, &h, &ch, 3);
+        if (!data)
+        {
+            fprintf(stderr, "ERROR: Cannot open skybox image \"%s\".\n", faces[i]);
+            std::exit(EXIT_FAILURE);
+        }
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_SRGB8, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, data);
+        stbi_image_free(data);
+    }
+
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+
+    static const float skybox_vertices[] = {
+        -1.0f,  1.0f, -1.0f,  -1.0f, -1.0f, -1.0f,   1.0f, -1.0f, -1.0f,
+         1.0f, -1.0f, -1.0f,   1.0f,  1.0f, -1.0f,  -1.0f,  1.0f, -1.0f,
+
+        -1.0f, -1.0f,  1.0f,  -1.0f, -1.0f, -1.0f,  -1.0f,  1.0f, -1.0f,
+        -1.0f,  1.0f, -1.0f,  -1.0f,  1.0f,  1.0f,  -1.0f, -1.0f,  1.0f,
+
+         1.0f, -1.0f, -1.0f,   1.0f, -1.0f,  1.0f,   1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,   1.0f,  1.0f, -1.0f,   1.0f, -1.0f, -1.0f,
+
+        -1.0f, -1.0f,  1.0f,  -1.0f,  1.0f,  1.0f,   1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,   1.0f, -1.0f,  1.0f,  -1.0f, -1.0f,  1.0f,
+
+        -1.0f,  1.0f, -1.0f,   1.0f,  1.0f, -1.0f,   1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,  -1.0f,  1.0f,  1.0f,  -1.0f,  1.0f, -1.0f,
+
+        -1.0f, -1.0f, -1.0f,  -1.0f, -1.0f,  1.0f,   1.0f, -1.0f, -1.0f,
+         1.0f, -1.0f, -1.0f,  -1.0f, -1.0f,  1.0f,   1.0f, -1.0f,  1.0f
+    };
+
+    GLuint vbo = 0;
+    glGenVertexArrays(1, &g_SkyboxVAO);
+    glGenBuffers(1, &vbo);
+    glBindVertexArray(g_SkyboxVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(skybox_vertices), skybox_vertices, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+}
+
+void DrawSkybox(const glm::mat4& view)
+{
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+
+    glm::mat4 skybox_proj = Matrix_Perspective(3.141592f / 3.0f, g_ScreenRatio, -0.1f, -10.0f);
+
+    glUseProgram(g_SkyboxProgramID);
+    glUniformMatrix4fv(g_skybox_view_uniform, 1, GL_FALSE, glm::value_ptr(view));
+    glUniformMatrix4fv(g_skybox_projection_uniform, 1, GL_FALSE, glm::value_ptr(skybox_proj));
+
+    glActiveTexture(GL_TEXTURE0 + SKYBOX_TEXTURE_UNIT);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, g_SkyboxCubeMapID);
+
+    glBindVertexArray(g_SkyboxVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    glBindVertexArray(0);
+
+    glUseProgram(0);
+    glEnable(GL_CULL_FACE);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LESS);
+}
+
+void LoadShadowShaders()
+{
+    GLuint vs = LoadShader_Vertex("../../src/shader_shadow_vertex.glsl");
+    GLuint fs = LoadShader_Fragment("../../src/shader_shadow_fragment.glsl");
+    if (g_ShadowProgramID != 0)
+        glDeleteProgram(g_ShadowProgramID);
+
+    g_ShadowProgramID = CreateGpuProgram(vs, fs);
+    g_shadow_light_space_uniform = glGetUniformLocation(g_ShadowProgramID, "light_space_matrix");
+    g_shadow_model_uniform = glGetUniformLocation(g_ShadowProgramID, "model");
+}
+
+void InitShadowMap()
+{
+    glGenFramebuffers(1, &g_ShadowFBO);
+    glGenTextures(1, &g_ShadowDepthMap);
+
+    glActiveTexture(GL_TEXTURE0 + SHADOW_TEXTURE_UNIT);
+    glBindTexture(GL_TEXTURE_2D, g_ShadowDepthMap);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE,
+                 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+    float border_color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border_color);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, g_ShadowFBO);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, g_ShadowDepthMap, 0);
+    glDrawBuffer(GL_NONE);
+    glReadBuffer(GL_NONE);
+
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+    {
+        fprintf(stderr, "ERROR: Shadow FBO incomplete!\n");
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void RenderShadowPass(GLFWwindow* window, float current_time, const glm::mat4& light_space_matrix)
+{
+    glViewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_ShadowFBO);
+    glClear(GL_DEPTH_BUFFER_BIT);
+
+    glUseProgram(g_ShadowProgramID);
+    glUniformMatrix4fv(g_shadow_light_space_uniform, 1, GL_FALSE, glm::value_ptr(light_space_matrix));
+
+    auto draw_geometry_only = [](const char* object_name)
+    {
+        const SceneObject& obj = g_VirtualScene[object_name];
+        glBindVertexArray(obj.vertex_array_object_id);
+        glDrawElements(obj.rendering_mode, (GLsizei)obj.num_indices, GL_UNSIGNED_INT,
+                       (void*)(obj.first_index * sizeof(GLuint)));
+        glBindVertexArray(0);
+    };
+
+    // Somente objetos exceto plataformas projetam sombra (SPEC.md):
+    // 1) A bola (projeta sombra inclusive em 1ª pessoa)
+    glm::mat4 model = GetBallModelMatrix(g_Ball);
+    glUniformMatrix4fv(g_shadow_model_uniform, 1, GL_FALSE, glm::value_ptr(model));
+    draw_geometry_only("the_sphere");
+
+    // 2) Moedas, chaves, bananas, espinhos e saída
+    bool exit_unlocked = AreAllKeysCollected(g_Game);
+    for (const LevelItem& item : g_Game.items)
+    {
+        if (item.collected)
+            continue;
+
+        model = GetLevelItemModelMatrix(item, current_time, exit_unlocked);
+        glUniformMatrix4fv(g_shadow_model_uniform, 1, GL_FALSE, glm::value_ptr(model));
+
+        if (item.type == OBJ_COIN)
+            draw_geometry_only("the_coin");
+        else if (item.type == OBJ_KEY)
+            draw_geometry_only("the_key");
+        else if (item.type == OBJ_BANANA)
+            draw_geometry_only("the_banana");
+        else if (item.type == OBJ_SPIKE)
+            draw_geometry_only("the_spikes");
+        else if (item.type == OBJ_EXIT)
+            draw_geometry_only("the_exit");
+    }
+
+    glUseProgram(0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    int fb_w = 800, fb_h = 600;
+    glfwGetFramebufferSize(window, &fb_w, &fb_h);
+    glViewport(0, 0, fb_w, fb_h);
 }
 
 // Função que pega a matriz M e guarda a mesma no topo da pilha
@@ -1819,6 +2153,8 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mod)
     {
         ResetBallState(g_Ball);
         InitLevelItems(g_Game, true);
+        g_FlashLights.clear();
+        g_BallGlowTimer = 0.0f;
     }
 
     // Se o usuário apertar a tecla P, utilizamos projeção perspectiva.
