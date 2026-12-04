@@ -48,8 +48,10 @@
 // Headers locais, definidos na pasta "include/"
 #include "utils.h"
 #include "matrices.h"
+#include "textrendering.h"
 #include "ball_movement.h"
 #include "level_objects.h"
+#include "hud.h"
 
 // Estrutura que representa um modelo geométrico carregado a partir de um
 // arquivo ".obj". Veja https://en.wikipedia.org/wiki/Wavefront_.obj_file .
@@ -135,20 +137,8 @@ void LoadShader(const char* filename, GLuint shader_id); // Função utilizada p
 GLuint CreateGpuProgram(GLuint vertex_shader_id, GLuint fragment_shader_id); // Cria um programa de GPU
 void PrintObjModelInfo(ObjModel*); // Função para debugging
 
-// Declaração de funções auxiliares para renderizar texto dentro da janela
-// OpenGL. Estas funções estão definidas no arquivo "textrendering.cpp".
-void TextRendering_Init();
-float TextRendering_LineHeight(GLFWwindow* window);
-float TextRendering_CharWidth(GLFWwindow* window);
-void TextRendering_PrintString(GLFWwindow* window, const std::string &str, float x, float y, float scale = 1.0f);
-void TextRendering_PrintMatrix(GLFWwindow* window, glm::mat4 M, float x, float y, float scale = 1.0f);
-void TextRendering_PrintVector(GLFWwindow* window, glm::vec4 v, float x, float y, float scale = 1.0f);
-void TextRendering_PrintMatrixVectorProduct(GLFWwindow* window, glm::mat4 M, glm::vec4 v, float x, float y, float scale = 1.0f);
-void TextRendering_PrintMatrixVectorProductMoreDigits(GLFWwindow* window, glm::mat4 M, glm::vec4 v, float x, float y, float scale = 1.0f);
-void TextRendering_PrintMatrixVectorProductDivW(GLFWwindow* window, glm::mat4 M, glm::vec4 v, float x, float y, float scale = 1.0f);
-
-// Funções abaixo renderizam como texto na janela OpenGL algumas matrizes e
-// outras informações do programa. Definidas após main().
+// Funções abaixo renderizam como texto na janela OpenGL informações técnicas
+// de depuração (ativadas pela tecla F3). Definidas após main().
 void TextRendering_ShowModelViewProjection(GLFWwindow* window, glm::mat4 projection, glm::mat4 view, glm::mat4 model, glm::vec4 p_model);
 void TextRendering_ShowEulerAngles(GLFWwindow* window);
 void TextRendering_ShowProjection(GLFWwindow* window);
@@ -225,8 +215,11 @@ float g_TorsoPositionY = 0.0f;
 // Variável que controla o tipo de projeção utilizada: perspectiva ou ortográfica.
 bool g_UsePerspectiveProjection = true;
 
-// Variável que controla se o texto informativo será mostrado na tela.
-bool g_ShowInfoText = true;
+// Variáveis de controle da HUD de jogador (F2), ajuda de controles (H) e overlay técnico de debug (F3).
+bool g_ShowHud = true;
+bool g_ShowControlsHelp = false;
+bool g_ShowDebugOverlay = false;
+bool g_ShowInfoText = false; // Espelha g_ShowDebugOverlay para compatibilidade com helpers do template
 
 // Variáveis que definem um programa de GPU (shaders). Veja função LoadShadersFromFiles().
 GLuint g_GpuProgramID = 0;
@@ -279,9 +272,10 @@ GLint  g_shadow_light_space_uniform = -1;
 GLint  g_shadow_model_uniform = -1;
 GLint  g_light_space_uniform = -1;
 
-// Estado global da bola, do nível e controles de movimentação/câmera
+// Estado global da bola, do nível, da HUD e controles de movimentação/câmera
 BallState  g_Ball;
 GameState  g_Game;
+HudState   g_Hud;
 CameraMode g_CameraMode   = CAMERA_THIRD_PERSON;
 bool       g_KeyWPressed  = false;
 bool       g_KeySPressed  = false;
@@ -424,11 +418,13 @@ int main(int argc, char* argv[])
         BuildTrianglesAndAddToVirtualScene(&model);
     }
 
-    // Inicializamos o Skybox (Cube Map, Aula 21), Shadow Map FBO e renderização de texto.
+    // Inicializamos o Skybox (Cube Map, Aula 21), Shadow Map FBO, texto e HUD 2D ortográfica.
     glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
     InitSkybox();
     InitShadowMap();
     TextRendering_Init();
+    Hud_Init();
+    Hud_ResetAnimations(g_Hud);
 
     // Habilitamos o Z-buffer. Veja slides 104-116 do documento Aula_09_Projecoes.pdf.
     glEnable(GL_DEPTH_TEST);
@@ -468,7 +464,7 @@ int main(int argc, char* argv[])
         // Atualizamos temporizador e testes de intersecção com moedas, chaves, bananas, espinhos e saída
         UpdateLevelGameplay(g_Game, g_Ball, prev_ball_pos, dt);
 
-        // Consome eventos de coleta para disparar luzes pontuais coloridas e brilho na bola
+        // Consome eventos de coleta para disparar luzes pontuais coloridas, brilho na bola e pulsos na HUD
         for (const CollectEvent& ev : g_Game.recent_events)
         {
             CollectionFlashLight fl;
@@ -484,8 +480,32 @@ int main(int argc, char* argv[])
             g_BallGlowColor = ev.color;
             g_BallGlowDuration = fl.duration;
             g_BallGlowTimer = fl.duration;
+
+            Hud_TriggerScorePop(g_Hud);
+            if (ev.type == OBJ_KEY)
+                Hud_TriggerKeyPop(g_Hud);
+            else if (ev.type == OBJ_BANANA)
+                Hud_TriggerBonusPop(g_Hud);
         }
         g_Game.recent_events.clear();
+
+        // Sincroniza estado desacoplado e temporizadores de animação da HUD de jogador
+        Hud_Update(g_Hud, dt);
+        g_Hud.score           = g_Game.score;
+        g_Hud.target_score    = std::max(g_Game.target_score, g_Game.best_score);
+        g_Hud.time_remaining  = g_Game.time_remaining;
+        g_Hud.max_time        = g_Game.max_time;
+        g_Hud.keys_collected  = g_Game.keys_collected;
+        g_Hud.total_keys      = g_Game.total_keys;
+        g_Hud.coins_collected = g_Game.coins_collected;
+        g_Hud.total_coins     = g_Game.total_coins;
+        g_Hud.bonus_collected = g_Game.bonus_collected;
+        g_Hud.exit_unlocked   = AreAllKeysCollected(g_Game);
+        g_Hud.level_completed = g_Game.level_completed;
+        g_Hud.is_dead         = g_Game.is_dead;
+        g_Hud.time_out        = g_Game.time_out;
+        g_Hud.status_message  = g_Game.status_message;
+        g_Hud.status_timer    = g_Game.status_timer;
 
         // Atualiza decaimento temporal dos brilhos de coleta baseado em Delta t (Aula 24)
         for (size_t i = 0; i < g_FlashLights.size(); )
@@ -702,19 +722,20 @@ int main(int argc, char* argv[])
         // Desenhamos o Skybox (Environment Cube no infinito) com GL_LEQUAL antes da HUD
         DrawSkybox(view);
 
-        // Imprimimos na tela informações de estado e controles da bola
-        TextRendering_ShowBallHUD(window);
+        // Renderizamos a HUD 2D ortográfica de jogador (estilo Kula World, tecla F2 / ajuda H)
+        if (g_ShowHud)
+        {
+            Hud_Render(window, g_Hud, g_ScreenRatio, g_ShowControlsHelp, (int)g_CameraMode);
+        }
 
-        // Imprimimos na tela os ângulos de Euler que controlam a rotação do
-        // terceiro cubo.
-        TextRendering_ShowEulerAngles(window);
-
-        // Imprimimos na informação sobre a matriz de projeção sendo utilizada.
-        TextRendering_ShowProjection(window);
-
-        // Imprimimos na tela informação sobre o número de quadros renderizados
-        // por segundo (frames per second).
-        TextRendering_ShowFramesPerSecond(window);
+        // Overlay técnico de depuração separado da HUD do jogador (tecla F3)
+        if (g_ShowDebugOverlay)
+        {
+            TextRendering_ShowBallHUD(window);
+            TextRendering_ShowEulerAngles(window);
+            TextRendering_ShowProjection(window);
+            TextRendering_ShowFramesPerSecond(window);
+        }
 
         // O framebuffer onde OpenGL executa as operações de renderização não
         // é o mesmo que está sendo mostrado para o usuário, caso contrário
@@ -2148,11 +2169,12 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mod)
         g_CameraMode = (CameraMode)(((int)g_CameraMode + 1) % 3);
     }
 
-    // Reinicia a posição da bola e o estado da partida
+    // Reinicia a posição da bola, o estado da partida e as animações da HUD
     if (key == GLFW_KEY_BACKSPACE && action == GLFW_PRESS)
     {
         ResetBallState(g_Ball);
         InitLevelItems(g_Game, true);
+        Hud_ResetAnimations(g_Hud);
         g_FlashLights.clear();
         g_BallGlowTimer = 0.0f;
     }
@@ -2169,16 +2191,30 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mod)
         g_UsePerspectiveProjection = false;
     }
 
-    // Se o usuário apertar a tecla H, fazemos um "toggle" do texto informativo mostrado na tela.
+    // Tecla H: alterna o painel compacto de ajuda de controles na HUD de jogador.
     if (key == GLFW_KEY_H && action == GLFW_PRESS)
     {
-        g_ShowInfoText = !g_ShowInfoText;
+        g_ShowControlsHelp = !g_ShowControlsHelp;
     }
 
-    // Se o usuário apertar a tecla R, recarregamos os shaders dos arquivos "shader_fragment.glsl" e "shader_vertex.glsl".
+    // Tecla F2: alterna a exibição da HUD de jogador (estilo Kula World).
+    if (key == GLFW_KEY_F2 && action == GLFW_PRESS)
+    {
+        g_ShowHud = !g_ShowHud;
+    }
+
+    // Tecla F3: alterna o overlay técnico de depuração (FPS, Projeção, Euler, telemetria da bola).
+    if (key == GLFW_KEY_F3 && action == GLFW_PRESS)
+    {
+        g_ShowDebugOverlay = !g_ShowDebugOverlay;
+        g_ShowInfoText = g_ShowDebugOverlay;
+    }
+
+    // Se o usuário apertar a tecla R, recarregamos os shaders da cena, Skybox, Shadow Map e HUD.
     if (key == GLFW_KEY_R && action == GLFW_PRESS)
     {
         LoadShadersFromFiles();
+        Hud_ReloadShaders();
         fprintf(stdout,"Shaders recarregados!\n");
         fflush(stdout);
     }
@@ -2253,85 +2289,87 @@ void TextRendering_ShowModelViewProjection(
 }
 
 // Escrevemos na tela os ângulos de Euler definidos nas variáveis globais
-// g_AngleX, g_AngleY, e g_AngleZ.
-void TextRendering_ShowEulerAngles(GLFWwindow* window)
+// g_AngleX, g_AngleY, e g_AngleZ (overlay de depuração F3, canto superior direito).
+void TextRendering_ShowEulerAngles(GLFWwindow* /*window*/)
 {
-    if ( !g_ShowInfoText )
+    if ( !g_ShowDebugOverlay )
         return;
 
-    float pad = TextRendering_LineHeight(window);
+    const float virt_h = 720.0f;
+    const float virt_w = virt_h * std::max(0.25f, g_ScreenRatio);
 
     char buffer[80];
-    snprintf(buffer, 80, "Euler Angles rotation matrix = Z(%.2f)*Y(%.2f)*X(%.2f)\n", g_AngleZ, g_AngleY, g_AngleX);
-
-    TextRendering_PrintString(window, buffer, -1.0f+pad/10, -1.0f+2*pad/10, 1.0f);
+    snprintf(buffer, sizeof(buffer), "Euler Z(%.2f) Y(%.2f) X(%.2f)", g_AngleZ, g_AngleY, g_AngleX);
+    TextRendering_PrintStringOrtho(buffer, virt_w - 16.0f, virt_h - 74.0f, virt_w, virt_h,
+                                   0.74f, glm::vec4(0.92f, 0.96f, 1.0f, 1.0f), TEXT_ALIGN_RIGHT, true);
 }
 
-// Exibe informações de estado da bola (velocidade, gravidade, salto Bézier, squish) e atalhos
-void TextRendering_ShowBallHUD(GLFWwindow* window)
+// Exibe telemetria técnica da bola e da partida no overlay de depuração (F3),
+// alinhada no espaço virtual 720p no canto superior esquerdo para nunca sobrepor a HUD.
+void TextRendering_ShowBallHUD(GLFWwindow* /*window*/)
 {
-    if ( !g_ShowInfoText )
+    if ( !g_ShowDebugOverlay )
         return;
 
-    float pad = TextRendering_LineHeight(window);
+    const float virt_h = 720.0f;
+    const float virt_w = virt_h * std::max(0.25f, g_ScreenRatio);
+    const glm::vec4 debug_col(0.94f, 0.98f, 1.0f, 1.0f);
 
     const char* cam_names[3] = {
-        "3a Pessoa (Kula World)",
+        "3a Pessoa",
         "1a Pessoa",
-        "Orbital Livre (Mouse)"
+        "Orbital"
     };
 
-    char line1[256];
+    glm::vec4 grav = -g_Ball.up;
+    char line1[128];
     snprintf(
         line1, sizeof(line1),
-        "Controles: [W/UP] Avancar | [S/DOWN] Recuar | [A/D] Girar 90 deg | [SPACE] Saltar (Bezier) | [Q/E] Orbitar 4 dir | [C] Cam: %s | [BACKSPACE] Reset",
-        cam_names[(int)g_CameraMode]
+        "[DEBUG] Bloco:(%d,%d,%d) Grav:(%.0f,%.0f,%.0f)",
+        g_Ball.current_block.x, g_Ball.current_block.y, g_Ball.current_block.z,
+        grav.x, grav.y, grav.z
     );
 
-    int bonus_count = 0;
-    for (bool b : g_Game.bonus_collected)
-        if (b) bonus_count++;
-
-    char line2[256];
+    char line2[128];
     snprintf(
         line2, sizeof(line2),
-        "Tempo: %.0fs | Pontos: %d | Chaves: %d/%d | Moedas: %d/%d | Frutas: %d/%d | Saida: %s",
-        g_Game.time_remaining,
-        g_Game.score,
-        g_Game.keys_collected, g_Game.total_keys,
-        g_Game.coins_collected, g_Game.total_coins,
-        bonus_count, (int)g_Game.bonus_collected.size(),
+        "Vel:%.2f Bezier:%.2f Sq:(%.2f,%.2f)",
+        g_Ball.speed,
+        g_Ball.jump_elevation,
+        g_Ball.squish_normal_scale, g_Ball.squish_tangent_scale
+    );
+
+    char line3[128];
+    snprintf(
+        line3, sizeof(line3),
+        "Cam:%s | Saida:%s",
+        cam_names[(int)g_CameraMode],
         AreAllKeysCollected(g_Game) ? "ABERTA" : "TRANCADA"
     );
 
-    TextRendering_PrintString(window, line1, -1.0f + pad / 10.0f, -1.0f + 1.4f * pad, 0.85f);
-    TextRendering_PrintString(window, line2, -1.0f + pad / 10.0f, -1.0f + 0.3f * pad, 0.85f);
-    if (!g_Game.status_message.empty())
-    {
-        TextRendering_PrintString(window, g_Game.status_message, -0.95f, 1.0f - 2.0f * pad, 1.0f);
-    }
+    TextRendering_PrintStringOrtho(line1, 18.0f, virt_h - 56.0f, virt_w, virt_h, 0.74f, debug_col, TEXT_ALIGN_LEFT, true);
+    TextRendering_PrintStringOrtho(line2, 18.0f, virt_h - 76.0f, virt_w, virt_h, 0.74f, debug_col, TEXT_ALIGN_LEFT, true);
+    TextRendering_PrintStringOrtho(line3, 18.0f, virt_h - 96.0f, virt_w, virt_h, 0.74f, debug_col, TEXT_ALIGN_LEFT, true);
 }
 
-// Escrevemos na tela qual matriz de projeção está sendo utilizada.
-void TextRendering_ShowProjection(GLFWwindow* window)
+// Escrevemos na tela qual matriz de projeção está sendo utilizada (overlay F3).
+void TextRendering_ShowProjection(GLFWwindow* /*window*/)
 {
-    if ( !g_ShowInfoText )
+    if ( !g_ShowDebugOverlay )
         return;
 
-    float lineheight = TextRendering_LineHeight(window);
-    float charwidth = TextRendering_CharWidth(window);
+    const float virt_h = 720.0f;
+    const float virt_w = virt_h * std::max(0.25f, g_ScreenRatio);
+    const char* proj_str = g_UsePerspectiveProjection ? "Perspective" : "Orthographic";
 
-    if ( g_UsePerspectiveProjection )
-        TextRendering_PrintString(window, "Perspective", 1.0f-13*charwidth, -1.0f+2*lineheight/10, 1.0f);
-    else
-        TextRendering_PrintString(window, "Orthographic", 1.0f-13*charwidth, -1.0f+2*lineheight/10, 1.0f);
+    TextRendering_PrintStringOrtho(proj_str, virt_w - 16.0f, virt_h - 52.0f, virt_w, virt_h,
+                                   0.78f, glm::vec4(0.92f, 0.96f, 1.0f, 1.0f), TEXT_ALIGN_RIGHT, true);
 }
 
-// Escrevemos na tela o número de quadros renderizados por segundo (frames per
-// second).
-void TextRendering_ShowFramesPerSecond(GLFWwindow* window)
+// Escrevemos na tela o número de quadros renderizados por segundo (overlay F3).
+void TextRendering_ShowFramesPerSecond(GLFWwindow* /*window*/)
 {
-    if ( !g_ShowInfoText )
+    if ( !g_ShowDebugOverlay )
         return;
 
     // Variáveis estáticas (static) mantém seus valores entre chamadas
@@ -2339,7 +2377,6 @@ void TextRendering_ShowFramesPerSecond(GLFWwindow* window)
     static float old_seconds = (float)glfwGetTime();
     static int   ellapsed_frames = 0;
     static char  buffer[20] = "?? fps";
-    static int   numchars = 7;
 
     ellapsed_frames += 1;
 
@@ -2351,16 +2388,17 @@ void TextRendering_ShowFramesPerSecond(GLFWwindow* window)
 
     if ( ellapsed_seconds > 1.0f )
     {
-        numchars = snprintf(buffer, 20, "%.2f fps", ellapsed_frames / ellapsed_seconds);
-    
+        snprintf(buffer, sizeof(buffer), "%.2f fps", ellapsed_frames / ellapsed_seconds);
+
         old_seconds = seconds;
         ellapsed_frames = 0;
     }
 
-    float lineheight = TextRendering_LineHeight(window);
-    float charwidth = TextRendering_CharWidth(window);
+    const float virt_h = 720.0f;
+    const float virt_w = virt_h * std::max(0.25f, g_ScreenRatio);
 
-    TextRendering_PrintString(window, buffer, 1.0f-(numchars + 1)*charwidth, 1.0f-lineheight, 1.0f);
+    TextRendering_PrintStringOrtho(buffer, virt_w - 16.0f, virt_h - 30.0f, virt_w, virt_h,
+                                   0.84f, glm::vec4(0.82f, 1.0f, 0.86f, 1.0f), TEXT_ALIGN_RIGHT, true);
 }
 
 // Função para debugging: imprime no terminal todas informações de um modelo
