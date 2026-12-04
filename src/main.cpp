@@ -49,6 +49,7 @@
 #include "utils.h"
 #include "matrices.h"
 #include "ball_movement.h"
+#include "level_objects.h"
 
 // Estrutura que representa um modelo geométrico carregado a partir de um
 // arquivo ".obj". Veja https://en.wikipedia.org/wiki/Wavefront_.obj_file .
@@ -117,6 +118,7 @@ void PopMatrix(glm::mat4& M);
 // logo após a definição de main() neste arquivo.
 void BuildTrianglesAndAddToVirtualScene(ObjModel*); // Constrói representação de um ObjModel como malha de triângulos para renderização
 void BuildCubeAndAddToVirtualScene(); // Constrói malha de cubo unitário [-1,1]^3 para os blocos das plataformas
+void BuildExitMeshAndAddToVirtualScene(); // Constrói malha do portal/placa "Exit" rotativa
 void ComputeNormals(ObjModel* model); // Computa normais de um ObjModel, caso não existam.
 void LoadShadersFromFiles(); // Carrega os shaders de vértice e fragmento, criando um programa de GPU
 void LoadTextureImage(const char* filename, bool is_srgb = true); // Função que carrega imagens de textura
@@ -232,8 +234,9 @@ GLint g_bbox_max_uniform;
 // Número de texturas carregadas pela função LoadTextureImage()
 GLuint g_NumLoadedTextures = 0;
 
-// Estado global da bola e controles de movimentação/câmera
+// Estado global da bola, do nível e controles de movimentação/câmera
 BallState  g_Ball;
+GameState  g_Game;
 CameraMode g_CameraMode   = CAMERA_THIRD_PERSON;
 bool       g_KeyWPressed  = false;
 bool       g_KeySPressed  = false;
@@ -342,11 +345,13 @@ int main(int argc, char* argv[])
     ComputeNormals(&planemodel);
     BuildTrianglesAndAddToVirtualScene(&planemodel);
 
-    // Construímos a malha cúbica "the_cube" para os blocos de plataforma 3D
+    // Construímos a malha cúbica chanfrada "the_cube" e o portal rotativo "the_exit"
     BuildCubeAndAddToVirtualScene();
+    BuildExitMeshAndAddToVirtualScene();
 
-    // Inicializamos os blocos do nível de teste e o estado inicial da bola
+    // Inicializamos os blocos do nível, itens interativos e estado inicial da bola
     InitLevelBlocks();
+    InitLevelItems(g_Game, false);
     ResetBallState(g_Ball);
     ObjModel coinmodel("../../data/obj/coin.obj");
     ComputeNormals(&coinmodel);
@@ -406,7 +411,15 @@ int main(int argc, char* argv[])
         g_KeySPressed = key_s_down;
 
         // Atualizamos a física de rolamento, salto Bézier, deformação (squish) e gravidade dinâmica
-        UpdateBallPhysics(g_Ball, dt, key_w_pressed, key_s_pressed, key_w_down, key_s_down);
+        glm::vec4 prev_ball_pos = g_Ball.position_world;
+        if (!g_Game.is_dead && !g_Game.level_completed)
+        {
+            UpdateBallPhysics(g_Ball, dt, key_w_pressed, key_s_pressed, key_w_down, key_s_down);
+        }
+
+        // Atualizamos temporizador e testes de intersecção com moedas, chaves, bananas, espinhos e saída
+        UpdateLevelGameplay(g_Game, g_Ball, prev_ball_pos, dt);
+        g_Game.recent_events.clear();
 
         // Aqui executamos as operações de renderização
 
@@ -503,14 +516,16 @@ int main(int argc, char* argv[])
         glUniformMatrix4fv(g_view_uniform       , 1 , GL_FALSE , glm::value_ptr(view));
         glUniformMatrix4fv(g_projection_uniform , 1 , GL_FALSE , glm::value_ptr(projection));
 
-        #define SPHERE 0
-        #define BUNNY  1
-        #define PLANE  2
-        #define COIN   3
-        #define KEY    4
-        #define BANANA 5
-        #define BLOCK  6
-        #define SPIKES 7
+        #define SPHERE        0
+        #define BUNNY         1
+        #define PLANE         2
+        #define COIN          3
+        #define KEY           4
+        #define BANANA        5
+        #define BLOCK         6
+        #define SPIKES        7
+        #define EXIT_LOCKED   8
+        #define EXIT_UNLOCKED 9
 
         // Desenhamos todos os blocos 3D chanfrados das plataformas do nível
         for (const GridCoord& blk : GetLevelBlocks())
@@ -531,13 +546,42 @@ int main(int argc, char* argv[])
             DrawVirtualObject("the_sphere");
         }
 
-        // Desenhamos o coelho na ilha final como marcador visual de chegada após o salto
-        model = Matrix_Translate(1.0f * BLOCK_SIZE, 1.4f, -8.0f * BLOCK_SIZE)
-              * Matrix_Scale(0.35f, 0.35f, 0.35f)
-              * Matrix_Rotate_Y(current_time * 1.2f);
-        glUniformMatrix4fv(g_model_uniform, 1 , GL_FALSE , glm::value_ptr(model));
-        glUniform1i(g_object_id_uniform, BUNNY);
-        DrawVirtualObject("the_bunny");
+        // Desenhamos todas as instâncias de moedas, chaves, frutas bônus (banana), espinhos e saída
+        bool exit_unlocked = AreAllKeysCollected(g_Game);
+        for (const LevelItem& item : g_Game.items)
+        {
+            if (item.collected)
+                continue;
+
+            model = GetLevelItemModelMatrix(item, current_time, exit_unlocked);
+            glUniformMatrix4fv(g_model_uniform, 1, GL_FALSE, glm::value_ptr(model));
+
+            if (item.type == OBJ_COIN)
+            {
+                glUniform1i(g_object_id_uniform, COIN);
+                DrawVirtualObject("the_coin");
+            }
+            else if (item.type == OBJ_KEY)
+            {
+                glUniform1i(g_object_id_uniform, KEY);
+                DrawVirtualObject("the_key");
+            }
+            else if (item.type == OBJ_BANANA)
+            {
+                glUniform1i(g_object_id_uniform, BANANA);
+                DrawVirtualObject("the_banana");
+            }
+            else if (item.type == OBJ_SPIKE)
+            {
+                glUniform1i(g_object_id_uniform, SPIKES);
+                DrawVirtualObject("the_spikes");
+            }
+            else if (item.type == OBJ_EXIT)
+            {
+                glUniform1i(g_object_id_uniform, exit_unlocked ? EXIT_UNLOCKED : EXIT_LOCKED);
+                DrawVirtualObject("the_exit");
+            }
+        }
 
         // Imprimimos na tela informações de estado e controles da bola
         TextRendering_ShowBallHUD(window);
@@ -1260,6 +1304,128 @@ void BuildCubeAndAddToVirtualScene()
     glBindVertexArray(0);
 }
 
+// Constrói o portal/placa rotativa "the_exit" (moldura + cristal duplo central)
+// com normais externas planas e orientação CCW garantida.
+void BuildExitMeshAndAddToVirtualScene()
+{
+    GLuint vertex_array_object_id;
+    glGenVertexArrays(1, &vertex_array_object_id);
+    glBindVertexArray(vertex_array_object_id);
+
+    std::vector<GLuint> indices;
+    std::vector<float>  model_coefficients;
+    std::vector<float>  normal_coefficients;
+    std::vector<float>  texture_coefficients;
+
+    auto push_v = [&](glm::vec3 p, glm::vec3 n, glm::vec2 uv)
+    {
+        indices.push_back((GLuint)indices.size());
+        model_coefficients.push_back(p.x);
+        model_coefficients.push_back(p.y);
+        model_coefficients.push_back(p.z);
+        model_coefficients.push_back(1.0f);
+        normal_coefficients.push_back(n.x);
+        normal_coefficients.push_back(n.y);
+        normal_coefficients.push_back(n.z);
+        normal_coefficients.push_back(0.0f);
+        texture_coefficients.push_back(uv.x);
+        texture_coefficients.push_back(uv.y);
+    };
+
+    auto push_tri = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 hint)
+    {
+        glm::vec3 n = glm::cross(b - a, c - a);
+        if (glm::dot(n, hint) < 0.0f)
+        {
+            std::swap(b, c);
+            n = -n;
+        }
+        float len = glm::length(n);
+        n = (len > 1e-6f) ? (n / len) : glm::normalize(hint);
+        push_v(a, n, {0.0f, 0.0f});
+        push_v(b, n, {1.0f, 0.0f});
+        push_v(c, n, {0.5f, 1.0f});
+    };
+
+    auto push_box = [&](glm::vec3 bmin, glm::vec3 bmax)
+    {
+        struct BoxFace { glm::vec3 v[4]; glm::vec3 n; };
+        BoxFace faces[6] = {
+            {{{bmin.x, bmax.y, bmax.z}, {bmax.x, bmax.y, bmax.z}, {bmax.x, bmax.y, bmin.z}, {bmin.x, bmax.y, bmin.z}}, { 0,  1,  0}},
+            {{{bmin.x, bmin.y, bmin.z}, {bmax.x, bmin.y, bmin.z}, {bmax.x, bmin.y, bmax.z}, {bmin.x, bmin.y, bmax.z}}, { 0, -1,  0}},
+            {{{bmin.x, bmin.y, bmax.z}, {bmax.x, bmin.y, bmax.z}, {bmax.x, bmax.y, bmax.z}, {bmin.x, bmax.y, bmax.z}}, { 0,  0,  1}},
+            {{{bmax.x, bmin.y, bmin.z}, {bmin.x, bmin.y, bmin.z}, {bmin.x, bmax.y, bmin.z}, {bmax.x, bmax.y, bmin.z}}, { 0,  0, -1}},
+            {{{bmax.x, bmin.y, bmax.z}, {bmax.x, bmin.y, bmin.z}, {bmax.x, bmax.y, bmin.z}, {bmax.x, bmax.y, bmax.z}}, { 1,  0,  0}},
+            {{{bmin.x, bmin.y, bmin.z}, {bmin.x, bmin.y, bmax.z}, {bmin.x, bmax.y, bmax.z}, {bmin.x, bmax.y, bmin.z}}, {-1,  0,  0}}
+        };
+        for (int f = 0; f < 6; ++f)
+        {
+            push_tri(faces[f].v[0], faces[f].v[1], faces[f].v[2], faces[f].n);
+            push_tri(faces[f].v[0], faces[f].v[2], faces[f].v[3], faces[f].n);
+        }
+    };
+
+    // Moldura externa da placa Exit
+    push_box({-0.46f,  0.36f, -0.06f}, { 0.46f,  0.46f,  0.06f});
+    push_box({-0.46f, -0.46f, -0.06f}, { 0.46f, -0.36f,  0.06f});
+    push_box({-0.46f, -0.36f, -0.06f}, {-0.36f,  0.36f,  0.06f});
+    push_box({ 0.36f, -0.36f, -0.06f}, { 0.46f,  0.36f,  0.06f});
+
+    // Cristal octaedro central (2 pirâmides opostas)
+    const glm::vec3 ring[4] = {
+        {-0.22f, 0.0f,  0.22f},
+        { 0.22f, 0.0f,  0.22f},
+        { 0.22f, 0.0f, -0.22f},
+        {-0.22f, 0.0f, -0.22f}
+    };
+    const glm::vec3 top_apex(0.0f,  0.30f, 0.0f);
+    const glm::vec3 bot_apex(0.0f, -0.30f, 0.0f);
+    for (int i = 0; i < 4; ++i)
+    {
+        glm::vec3 a = ring[i];
+        glm::vec3 b = ring[(i + 1) % 4];
+        glm::vec3 side_mid = (a + b) * 0.5f;
+        push_tri(a, b, top_apex, side_mid + glm::vec3(0.0f,  0.2f, 0.0f));
+        push_tri(b, a, bot_apex, side_mid + glm::vec3(0.0f, -0.2f, 0.0f));
+    }
+
+    SceneObject exit_obj;
+    exit_obj.name                   = "the_exit";
+    exit_obj.first_index            = 0;
+    exit_obj.num_indices            = indices.size();
+    exit_obj.rendering_mode         = GL_TRIANGLES;
+    exit_obj.vertex_array_object_id = vertex_array_object_id;
+    exit_obj.bbox_min               = glm::vec3(-0.46f, -0.46f, -0.22f);
+    exit_obj.bbox_max               = glm::vec3( 0.46f,  0.46f,  0.22f);
+    g_VirtualScene["the_exit"]      = exit_obj;
+
+    GLuint VBO_pos, VBO_nrm, VBO_uv, EBO_idx;
+    glGenBuffers(1, &VBO_pos);
+    glBindBuffer(GL_ARRAY_BUFFER, VBO_pos);
+    glBufferData(GL_ARRAY_BUFFER, model_coefficients.size() * sizeof(float), model_coefficients.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, 0);
+    glEnableVertexAttribArray(0);
+
+    glGenBuffers(1, &VBO_nrm);
+    glBindBuffer(GL_ARRAY_BUFFER, VBO_nrm);
+    glBufferData(GL_ARRAY_BUFFER, normal_coefficients.size() * sizeof(float), normal_coefficients.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 0, 0);
+    glEnableVertexAttribArray(1);
+
+    glGenBuffers(1, &VBO_uv);
+    glBindBuffer(GL_ARRAY_BUFFER, VBO_uv);
+    glBufferData(GL_ARRAY_BUFFER, texture_coefficients.size() * sizeof(float), texture_coefficients.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 0, 0);
+    glEnableVertexAttribArray(2);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    glGenBuffers(1, &EBO_idx);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, EBO_idx);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(GLuint), indices.data(), GL_STATIC_DRAW);
+
+    glBindVertexArray(0);
+}
+
 // Carrega um Vertex Shader de um arquivo GLSL. Veja definição de LoadShader() abaixo.
 GLuint LoadShader_Vertex(const char* filename)
 {
@@ -1648,10 +1814,11 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mod)
         g_CameraMode = (CameraMode)(((int)g_CameraMode + 1) % 3);
     }
 
-    // Reinicia a posição da bola na plataforma inicial
+    // Reinicia a posição da bola e o estado da partida
     if (key == GLFW_KEY_BACKSPACE && action == GLFW_PRESS)
     {
         ResetBallState(g_Ball);
+        InitLevelItems(g_Game, true);
     }
 
     // Se o usuário apertar a tecla P, utilizamos projeção perspectiva.
@@ -1778,26 +1945,35 @@ void TextRendering_ShowBallHUD(GLFWwindow* window)
         "Orbital Livre (Mouse)"
     };
 
-    char line1[128];
+    char line1[256];
     snprintf(
         line1, sizeof(line1),
         "Controles: [W/UP] Avancar | [S/DOWN] Recuar | [A/D] Girar 90 deg | [SPACE] Saltar (Bezier) | [Q/E] Orbitar 4 dir | [C] Cam: %s | [BACKSPACE] Reset",
         cam_names[(int)g_CameraMode]
     );
 
-    char line2[128];
+    int bonus_count = 0;
+    for (bool b : g_Game.bonus_collected)
+        if (b) bonus_count++;
+
+    char line2[256];
     snprintf(
         line2, sizeof(line2),
-        "Bloco:(%d,%d,%d) | Vel:%.2f m/s | Gravidade:(%+.0f,%+.0f,%+.0f) | Elev.Bezier:%.2f | Squish:(%.2f, %.2f)",
-        g_Ball.current_block.x, g_Ball.current_block.y, g_Ball.current_block.z,
-        g_Ball.speed,
-        -g_Ball.up.x, -g_Ball.up.y, -g_Ball.up.z,
-        g_Ball.jump_elevation,
-        g_Ball.squish_normal_scale, g_Ball.squish_tangent_scale
+        "Tempo: %.0fs | Pontos: %d | Chaves: %d/%d | Moedas: %d/%d | Frutas: %d/%d | Saida: %s",
+        g_Game.time_remaining,
+        g_Game.score,
+        g_Game.keys_collected, g_Game.total_keys,
+        g_Game.coins_collected, g_Game.total_coins,
+        bonus_count, (int)g_Game.bonus_collected.size(),
+        AreAllKeysCollected(g_Game) ? "ABERTA" : "TRANCADA"
     );
 
     TextRendering_PrintString(window, line1, -1.0f + pad / 10.0f, -1.0f + 1.4f * pad, 0.85f);
     TextRendering_PrintString(window, line2, -1.0f + pad / 10.0f, -1.0f + 0.3f * pad, 0.85f);
+    if (!g_Game.status_message.empty())
+    {
+        TextRendering_PrintString(window, g_Game.status_message, -0.95f, 1.0f - 2.0f * pad, 1.0f);
+    }
 }
 
 // Escrevemos na tela qual matriz de projeção está sendo utilizada.

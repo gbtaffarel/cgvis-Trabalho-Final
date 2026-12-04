@@ -118,6 +118,7 @@ struct BallState {
 
   // Estado de queda livre (quando sai das plataformas sem bloco abaixo)
   bool is_falling;
+  bool fell_out_of_bounds;
   float fall_speed;
   float fall_distance;
 
@@ -257,6 +258,7 @@ inline void ResetBallState(BallState &ball) {
   ball.jump_distance_remaining = 0.0f;
 
   ball.is_falling = false;
+  ball.fell_out_of_bounds = false;
   ball.fall_speed = 0.0f;
   ball.fall_distance = 0.0f;
 
@@ -616,8 +618,8 @@ inline void UpdateBallPhysics(BallState &ball, float dt, bool key_w_pressed,
       }
     }
 
-    if (ball.fall_distance > 12.0f) {
-      ResetBallState(ball);
+    if (ball.fall_distance > 10.0f) {
+      ball.fell_out_of_bounds = true;
     }
     return;
   }
