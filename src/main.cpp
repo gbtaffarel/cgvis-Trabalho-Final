@@ -233,6 +233,27 @@ GLint g_projection_uniform;
 GLint g_object_id_uniform;
 GLint g_bbox_min_uniform;
 GLint g_bbox_max_uniform;
+GLint g_num_flash_lights_uniform = -1;
+GLint g_flash_light_pos_uniform = -1;
+GLint g_flash_light_color_uniform = -1;
+GLint g_flash_light_intensity_uniform = -1;
+GLint g_ball_glow_color_uniform = -1;
+GLint g_ball_glow_intensity_uniform = -1;
+
+// Fontes de luz pontuais temporárias disparadas na coleta de itens (SPEC.md / Aula 17-18)
+const int MAX_FLASH_LIGHTS = 4;
+struct CollectionFlashLight
+{
+    glm::vec4 position;
+    glm::vec3 color;
+    float timer;
+    float duration;
+    float peak_intensity;
+};
+std::vector<CollectionFlashLight> g_FlashLights;
+glm::vec3 g_BallGlowColor(1.0f, 0.90f, 0.35f);
+float g_BallGlowTimer = 0.0f;
+float g_BallGlowDuration = 0.65f;
 
 // Número de texturas carregadas pela função LoadTextureImage()
 GLuint g_NumLoadedTextures = 0;
@@ -432,7 +453,37 @@ int main(int argc, char* argv[])
 
         // Atualizamos temporizador e testes de intersecção com moedas, chaves, bananas, espinhos e saída
         UpdateLevelGameplay(g_Game, g_Ball, prev_ball_pos, dt);
+
+        // Consome eventos de coleta para disparar luzes pontuais coloridas e brilho na bola
+        for (const CollectEvent& ev : g_Game.recent_events)
+        {
+            CollectionFlashLight fl;
+            fl.position = ev.position_world;
+            fl.color = ev.color;
+            fl.duration = (ev.type == OBJ_KEY || ev.type == OBJ_EXIT) ? 0.95f : 0.70f;
+            fl.timer = fl.duration;
+            fl.peak_intensity = (ev.type == OBJ_KEY || ev.type == OBJ_EXIT) ? 3.4f : 2.6f;
+            if ((int)g_FlashLights.size() >= MAX_FLASH_LIGHTS)
+                g_FlashLights.erase(g_FlashLights.begin());
+            g_FlashLights.push_back(fl);
+
+            g_BallGlowColor = ev.color;
+            g_BallGlowDuration = fl.duration;
+            g_BallGlowTimer = fl.duration;
+        }
         g_Game.recent_events.clear();
+
+        // Atualiza decaimento temporal dos brilhos de coleta baseado em Delta t (Aula 24)
+        for (size_t i = 0; i < g_FlashLights.size(); )
+        {
+            g_FlashLights[i].timer -= dt;
+            if (g_FlashLights[i].timer <= 0.0f)
+                g_FlashLights.erase(g_FlashLights.begin() + i);
+            else
+                ++i;
+        }
+        if (g_BallGlowTimer > 0.0f)
+            g_BallGlowTimer = std::max(0.0f, g_BallGlowTimer - dt);
 
         // Aqui executamos as operações de renderização
 
@@ -528,6 +579,29 @@ int main(int argc, char* argv[])
         // efetivamente aplicadas em todos os pontos.
         glUniformMatrix4fv(g_view_uniform       , 1 , GL_FALSE , glm::value_ptr(view));
         glUniformMatrix4fv(g_projection_uniform , 1 , GL_FALSE , glm::value_ptr(projection));
+
+        // Enviamos as luzes pontuais temporárias de coleta e o brilho da bola
+        glm::vec4 flash_pos[MAX_FLASH_LIGHTS];
+        glm::vec3 flash_col[MAX_FLASH_LIGHTS];
+        float     flash_int[MAX_FLASH_LIGHTS];
+        int active_flashes = (int)std::min(g_FlashLights.size(), (size_t)MAX_FLASH_LIGHTS);
+        for (int i = 0; i < active_flashes; ++i)
+        {
+            float t_norm = g_FlashLights[i].timer / std::max(g_FlashLights[i].duration, 1e-4f);
+            flash_pos[i] = g_FlashLights[i].position;
+            flash_col[i] = g_FlashLights[i].color;
+            flash_int[i] = g_FlashLights[i].peak_intensity * (t_norm * t_norm);
+        }
+        glUniform1i(g_num_flash_lights_uniform, active_flashes);
+        if (active_flashes > 0)
+        {
+            glUniform4fv(g_flash_light_pos_uniform, active_flashes, glm::value_ptr(flash_pos[0]));
+            glUniform3fv(g_flash_light_color_uniform, active_flashes, glm::value_ptr(flash_col[0]));
+            glUniform1fv(g_flash_light_intensity_uniform, active_flashes, flash_int);
+        }
+        float glow_t = (g_BallGlowDuration > 1e-4f) ? (g_BallGlowTimer / g_BallGlowDuration) : 0.0f;
+        glUniform3fv(g_ball_glow_color_uniform, 1, glm::value_ptr(g_BallGlowColor));
+        glUniform1f(g_ball_glow_intensity_uniform, glow_t * glow_t);
 
         #define SPHERE        0
         #define BUNNY         1
@@ -832,8 +906,14 @@ void LoadShadersFromFiles()
     g_view_uniform       = glGetUniformLocation(g_GpuProgramID, "view"); // Variável da matriz "view" em shader_vertex.glsl
     g_projection_uniform = glGetUniformLocation(g_GpuProgramID, "projection"); // Variável da matriz "projection" em shader_vertex.glsl
     g_object_id_uniform  = glGetUniformLocation(g_GpuProgramID, "object_id"); // Variável "object_id" em shader_fragment.glsl
-    g_bbox_min_uniform   = glGetUniformLocation(g_GpuProgramID, "bbox_min");
-    g_bbox_max_uniform   = glGetUniformLocation(g_GpuProgramID, "bbox_max");
+    g_bbox_min_uniform              = glGetUniformLocation(g_GpuProgramID, "bbox_min");
+    g_bbox_max_uniform              = glGetUniformLocation(g_GpuProgramID, "bbox_max");
+    g_num_flash_lights_uniform      = glGetUniformLocation(g_GpuProgramID, "num_flash_lights");
+    g_flash_light_pos_uniform       = glGetUniformLocation(g_GpuProgramID, "flash_light_pos");
+    g_flash_light_color_uniform     = glGetUniformLocation(g_GpuProgramID, "flash_light_color");
+    g_flash_light_intensity_uniform = glGetUniformLocation(g_GpuProgramID, "flash_light_intensity");
+    g_ball_glow_color_uniform       = glGetUniformLocation(g_GpuProgramID, "ball_glow_color");
+    g_ball_glow_intensity_uniform   = glGetUniformLocation(g_GpuProgramID, "ball_glow_intensity");
 
     // Variáveis em "shader_fragment.glsl" para acesso das imagens de textura
     glUseProgram(g_GpuProgramID);
@@ -1949,6 +2029,8 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mod)
     {
         ResetBallState(g_Ball);
         InitLevelItems(g_Game, true);
+        g_FlashLights.clear();
+        g_BallGlowTimer = 0.0f;
     }
 
     // Se o usuário apertar a tecla P, utilizamos projeção perspectiva.

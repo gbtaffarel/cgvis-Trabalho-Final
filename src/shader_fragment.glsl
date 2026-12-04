@@ -48,6 +48,15 @@ uniform sampler2D TextureImage11;
 uniform sampler2D TextureImage12;
 uniform samplerCube SkyboxCubeMap;
 
+// Fontes de luz pontuais temporárias para brilhos coloridos na coleta (SPEC.md / Aula 17-18)
+#define MAX_FLASH_LIGHTS 4
+uniform int   num_flash_lights;
+uniform vec4  flash_light_pos[MAX_FLASH_LIGHTS];
+uniform vec3  flash_light_color[MAX_FLASH_LIGHTS];
+uniform float flash_light_intensity[MAX_FLASH_LIGHTS];
+uniform vec3  ball_glow_color;
+uniform float ball_glow_intensity;
+
 // O valor de saída ("out") de um Fragment Shader é a cor final do fragmento.
 out vec4 color;
 
@@ -177,6 +186,12 @@ void main()
         q_blinn    = 128.0;
         env_factor = 0.14;
         env_tint   = vec3(1.0, 1.0, 1.0);
+
+        if (ball_glow_intensity > 0.001)
+        {
+            float rim = pow(1.0 - max(0.0, dot(n.xyz, v.xyz)), 1.8);
+            emissive += ball_glow_color * ball_glow_intensity * (0.28 + 0.95 * rim);
+        }
     }
     else if ( object_id == BUNNY )
     {
@@ -311,12 +326,30 @@ void main()
         env_refl = env_sample * env_tint * env_factor * fresnel;
     }
 
+    // Fontes pontuais temporárias dos brilhos coloridos de coleta com decaimento quadrático (Aula 17-18)
+    vec3 flash_contrib = vec3(0.0);
+    for (int i = 0; i < MAX_FLASH_LIGHTS; ++i)
+    {
+        if (i >= num_flash_lights)
+            break;
+
+        vec3 to_light = flash_light_pos[i].xyz - p.xyz;
+        float dist = length(to_light);
+        vec4 lf = vec4(to_light / max(dist, 1e-4), 0.0);
+        vec4 hf = vec4(normalize((v + lf).xyz), 0.0);
+
+        float atten = flash_light_intensity[i] / (1.0 + 0.35 * dist + 0.45 * dist * dist);
+        float diff_f = max(0.0, dot(n, lf));
+        float spec_f = pow(max(0.0, dot(n, hf)), q_blinn);
+        flash_contrib += (Kd0 * diff_f + Ks0 * spec_f) * flash_light_color[i] * atten;
+    }
+
     // Termo ambiente somado uma única vez fora do somatório das fontes de luz
     vec3 ambient = Kd0 * Ia;
     vec3 direct1 = Kd0 * I1 * lambert1 + Ks0 * I1 * spec1;
     vec3 direct2 = Kd0 * I2 * lambert2 + Ks0 * I2 * (0.35 * spec2);
 
-    color.rgb = ambient + direct1 + direct2 + env_refl + emissive;
+    color.rgb = ambient + direct1 + direct2 + flash_contrib + env_refl + emissive;
 
     // Tone mapping por clamping (Aula 17-18, p. 25)
     color.rgb = min(color.rgb, vec3(1.0));
