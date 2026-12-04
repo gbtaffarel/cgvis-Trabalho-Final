@@ -119,6 +119,9 @@ void PopMatrix(glm::mat4& M);
 void BuildTrianglesAndAddToVirtualScene(ObjModel*); // Constrói representação de um ObjModel como malha de triângulos para renderização
 void BuildCubeAndAddToVirtualScene(); // Constrói malha de cubo unitário [-1,1]^3 para os blocos das plataformas
 void BuildExitMeshAndAddToVirtualScene(); // Constrói malha do portal/placa "Exit" rotativa
+void InitSkybox(); // Carrega o Cube Map do Skybox (Aula 21) e cria o VAO cúbico
+void LoadSkyboxShaders(); // Carrega os shaders dedicados do Skybox
+void DrawSkybox(const glm::mat4& view); // Desenha o Skybox no infinito após a cena opaca
 void ComputeNormals(ObjModel* model); // Computa normais de um ObjModel, caso não existam.
 void LoadShadersFromFiles(); // Carrega os shaders de vértice e fragmento, criando um programa de GPU
 void LoadTextureImage(const char* filename, bool is_srgb = true); // Função que carrega imagens de textura
@@ -233,6 +236,14 @@ GLint g_bbox_max_uniform;
 
 // Número de texturas carregadas pela função LoadTextureImage()
 GLuint g_NumLoadedTextures = 0;
+
+// Recursos do Skybox (Cube Map, unidade de textura 13)
+const GLuint SKYBOX_TEXTURE_UNIT = 13;
+GLuint g_SkyboxProgramID = 0;
+GLint  g_skybox_view_uniform = -1;
+GLint  g_skybox_projection_uniform = -1;
+GLuint g_SkyboxVAO = 0;
+GLuint g_SkyboxCubeMapID = 0;
 
 // Estado global da bola, do nível e controles de movimentação/câmera
 BallState  g_Ball;
@@ -379,7 +390,9 @@ int main(int argc, char* argv[])
         BuildTrianglesAndAddToVirtualScene(&model);
     }
 
-    // Inicializamos o código para renderização de texto.
+    // Inicializamos o Skybox (Cube Map, Aula 21) e o sistema de renderização de texto.
+    glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+    InitSkybox();
     TextRendering_Init();
 
     // Habilitamos o Z-buffer. Veja slides 104-116 do documento Aula_09_Projecoes.pdf.
@@ -583,9 +596,13 @@ int main(int argc, char* argv[])
             }
         }
 
+        if(displaySamples) DisplaySampleObjects(model);
+
+        // Desenhamos o Skybox (Environment Cube no infinito) com GL_LEQUAL antes da HUD
+        DrawSkybox(view);
+
         // Imprimimos na tela informações de estado e controles da bola
         TextRendering_ShowBallHUD(window);
-        if(displaySamples) DisplaySampleObjects(model);
 
         // Imprimimos na tela os ângulos de Euler que controlam a rotação do
         // terceiro cubo.
@@ -833,7 +850,120 @@ void LoadShadersFromFiles()
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage10"), 10);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage11"), 11);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage12"), 12);
+    glUniform1i(glGetUniformLocation(g_GpuProgramID, "SkyboxCubeMap"), SKYBOX_TEXTURE_UNIT);
     glUseProgram(0);
+
+    LoadSkyboxShaders();
+}
+
+void LoadSkyboxShaders()
+{
+    GLuint vs = LoadShader_Vertex("../../src/shader_skybox_vertex.glsl");
+    GLuint fs = LoadShader_Fragment("../../src/shader_skybox_fragment.glsl");
+    if (g_SkyboxProgramID != 0)
+        glDeleteProgram(g_SkyboxProgramID);
+
+    g_SkyboxProgramID = CreateGpuProgram(vs, fs);
+    g_skybox_view_uniform = glGetUniformLocation(g_SkyboxProgramID, "view");
+    g_skybox_projection_uniform = glGetUniformLocation(g_SkyboxProgramID, "projection");
+
+    glUseProgram(g_SkyboxProgramID);
+    glUniform1i(glGetUniformLocation(g_SkyboxProgramID, "SkyboxCubeMap"), SKYBOX_TEXTURE_UNIT);
+    glUseProgram(0);
+}
+
+void InitSkybox()
+{
+    const char* faces[6] = {
+        "../../data/texture/skybox/px.png",
+        "../../data/texture/skybox/nx.png",
+        "../../data/texture/skybox/py.png",
+        "../../data/texture/skybox/ny.png",
+        "../../data/texture/skybox/pz.png",
+        "../../data/texture/skybox/nz.png"
+    };
+
+    glGenTextures(1, &g_SkyboxCubeMapID);
+    glActiveTexture(GL_TEXTURE0 + SKYBOX_TEXTURE_UNIT);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, g_SkyboxCubeMapID);
+
+    // Em Cube Maps OpenGL, as faces NÃO devem ser invertidas verticalmente
+    stbi_set_flip_vertically_on_load(false);
+    for (int i = 0; i < 6; ++i)
+    {
+        int w = 0, h = 0, ch = 0;
+        unsigned char* data = stbi_load(faces[i], &w, &h, &ch, 3);
+        if (!data)
+        {
+            fprintf(stderr, "ERROR: Cannot open skybox image \"%s\".\n", faces[i]);
+            std::exit(EXIT_FAILURE);
+        }
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_SRGB8, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, data);
+        stbi_image_free(data);
+    }
+
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+
+    static const float skybox_vertices[] = {
+        -1.0f,  1.0f, -1.0f,  -1.0f, -1.0f, -1.0f,   1.0f, -1.0f, -1.0f,
+         1.0f, -1.0f, -1.0f,   1.0f,  1.0f, -1.0f,  -1.0f,  1.0f, -1.0f,
+
+        -1.0f, -1.0f,  1.0f,  -1.0f, -1.0f, -1.0f,  -1.0f,  1.0f, -1.0f,
+        -1.0f,  1.0f, -1.0f,  -1.0f,  1.0f,  1.0f,  -1.0f, -1.0f,  1.0f,
+
+         1.0f, -1.0f, -1.0f,   1.0f, -1.0f,  1.0f,   1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,   1.0f,  1.0f, -1.0f,   1.0f, -1.0f, -1.0f,
+
+        -1.0f, -1.0f,  1.0f,  -1.0f,  1.0f,  1.0f,   1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,   1.0f, -1.0f,  1.0f,  -1.0f, -1.0f,  1.0f,
+
+        -1.0f,  1.0f, -1.0f,   1.0f,  1.0f, -1.0f,   1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,  -1.0f,  1.0f,  1.0f,  -1.0f,  1.0f, -1.0f,
+
+        -1.0f, -1.0f, -1.0f,  -1.0f, -1.0f,  1.0f,   1.0f, -1.0f, -1.0f,
+         1.0f, -1.0f, -1.0f,  -1.0f, -1.0f,  1.0f,   1.0f, -1.0f,  1.0f
+    };
+
+    GLuint vbo = 0;
+    glGenVertexArrays(1, &g_SkyboxVAO);
+    glGenBuffers(1, &vbo);
+    glBindVertexArray(g_SkyboxVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(skybox_vertices), skybox_vertices, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+}
+
+void DrawSkybox(const glm::mat4& view)
+{
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+
+    glm::mat4 skybox_proj = Matrix_Perspective(3.141592f / 3.0f, g_ScreenRatio, -0.1f, -10.0f);
+
+    glUseProgram(g_SkyboxProgramID);
+    glUniformMatrix4fv(g_skybox_view_uniform, 1, GL_FALSE, glm::value_ptr(view));
+    glUniformMatrix4fv(g_skybox_projection_uniform, 1, GL_FALSE, glm::value_ptr(skybox_proj));
+
+    glActiveTexture(GL_TEXTURE0 + SKYBOX_TEXTURE_UNIT);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, g_SkyboxCubeMapID);
+
+    glBindVertexArray(g_SkyboxVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    glBindVertexArray(0);
+
+    glUseProgram(0);
+    glEnable(GL_CULL_FACE);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LESS);
 }
 
 // Função que pega a matriz M e guarda a mesma no topo da pilha
