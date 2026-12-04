@@ -6,6 +6,7 @@ in vec4 normal;
 
 // Posição do vértice atual no sistema de coordenadas local do modelo.
 in vec4 position_model;
+in vec4 position_light_space;
 
 // Coordenadas de textura obtidas do arquivo OBJ (se existirem!)
 in vec2 texcoords;
@@ -47,6 +48,7 @@ uniform sampler2D TextureImage10;
 uniform sampler2D TextureImage11;
 uniform sampler2D TextureImage12;
 uniform samplerCube SkyboxCubeMap;
+uniform sampler2D ShadowMap;
 
 // Fontes de luz pontuais temporárias para brilhos coloridos na coleta (SPEC.md / Aula 17-18)
 #define MAX_FLASH_LIGHTS 4
@@ -112,6 +114,34 @@ vec4 PerturbNormalFromMap(vec3 geom_n, vec3 world_p, vec2 uv, vec3 map_rgb, floa
 
     vec3 perturbed = normalize(T * n_ts.x + B * n_ts.y + geom_n * n_ts.z);
     return vec4(perturbed, 0.0);
+}
+
+// Avalia fator de sombra [0, 1] via Shadow Map com filtragem PCF 3x3
+float ComputeShadowFactor(vec4 pos_ls, vec4 n_world, vec4 l_dir)
+{
+    float ndotl = dot(n_world, l_dir);
+    if (ndotl <= 0.0)
+        return 0.0;
+
+    vec3 proj = pos_ls.xyz / max(pos_ls.w, 1e-6);
+    proj = proj * 0.5 + 0.5;
+
+    if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0)
+        return 0.0;
+
+    float bias = max(0.0045 * (1.0 - ndotl), 0.0012);
+    vec2 texel_size = 1.0 / vec2(textureSize(ShadowMap, 0));
+
+    float shadow = 0.0;
+    for (int x = -1; x <= 1; ++x)
+    {
+        for (int y = -1; y <= 1; ++y)
+        {
+            float pcf_depth = texture(ShadowMap, proj.xy + vec2(float(x), float(y)) * texel_size).r;
+            shadow += (proj.z - bias > pcf_depth) ? 1.0 : 0.0;
+        }
+    }
+    return shadow / 9.0;
 }
 
 void main()
@@ -344,9 +374,16 @@ void main()
         flash_contrib += (Kd0 * diff_f + Ks0 * spec_f) * flash_light_color[i] * atten;
     }
 
+    // Sombras projetadas por bola e itens exclusivamente sobre as plataformas (SPEC.md)
+    float shadow = 0.0;
+    if (object_id == BLOCK || object_id == PLANE)
+    {
+        shadow = ComputeShadowFactor(position_light_space, n, l);
+    }
+
     // Termo ambiente somado uma única vez fora do somatório das fontes de luz
     vec3 ambient = Kd0 * Ia;
-    vec3 direct1 = Kd0 * I1 * lambert1 + Ks0 * I1 * spec1;
+    vec3 direct1 = (1.0 - 0.68 * shadow) * (Kd0 * I1 * lambert1 + Ks0 * I1 * spec1);
     vec3 direct2 = Kd0 * I2 * lambert2 + Ks0 * I2 * (0.35 * spec2);
 
     color.rgb = ambient + direct1 + direct2 + flash_contrib + env_refl + emissive;
