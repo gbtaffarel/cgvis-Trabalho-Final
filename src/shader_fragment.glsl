@@ -192,27 +192,14 @@ void main()
         U = (theta + M_PI) / (2.0 * M_PI);
         V = (phi + M_PI_2) / M_PI;
 
-        // 6 gomos coloridos clássicos da bola de praia do Kula World
-        int sector = int(floor(U * 6.0)) % 6;
-        vec3 stripe_color = vec3(0.95, 0.95, 0.96);
-        if (sector == 0)      stripe_color = vec3(0.96, 0.78, 0.06); // Amarelo
-        else if (sector == 1) stripe_color = vec3(0.96, 0.96, 0.97); // Branco
-        else if (sector == 2) stripe_color = vec3(0.88, 0.13, 0.09); // Vermelho
-        else if (sector == 3) stripe_color = vec3(0.96, 0.96, 0.97); // Branco
-        else if (sector == 4) stripe_color = vec3(0.10, 0.70, 0.20); // Verde
-        else                  stripe_color = vec3(0.08, 0.34, 0.88); // Azul
+        // Material esverdeado original (import_models_and_textures):
+        // difusa de TextureImage5 tintada em verde + normal mapping TBN (TextureImage4) + especular (TextureImage8)
+        vec3 base_tex  = texture(TextureImage5, vec2(U, V)).rgb;
+        vec3 rough_tex = texture(TextureImage8, vec2(U, V)).rgb;
+        n = PerturbNormalFromMap(p.xyz, n.xyz, vec2(U, V), texture(TextureImage4, vec2(U, V)).rgb, 0.70);
 
-        // Calotas polares brancas com leve linha de costura entre os gomos
-        if (V < 0.13 || V > 0.87)
-            stripe_color = vec3(0.96, 0.96, 0.97);
-
-        float seam = abs(fract(U * 6.0) - 0.5);
-        if (seam > 0.485 && V >= 0.13 && V <= 0.87)
-            stripe_color *= 0.86;
-
-        // Aspecto plástico polido (dielétrico: especular branco intenso + leve Fresnel ambiental)
-        Kd0        = stripe_color;
-        Ks0        = vec3(0.72, 0.72, 0.74);
+        Kd0        = base_tex * vec3(0.14, 0.68, 0.16);
+        Ks0        = vec3(0.55) * rough_tex + vec3(0.18);
         q_blinn    = 128.0;
         env_factor = 0.14;
         env_tint   = vec3(1.0, 1.0, 1.0);
