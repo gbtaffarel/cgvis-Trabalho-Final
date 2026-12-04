@@ -277,8 +277,8 @@ void TextRendering_PrintStringOrtho(const std::string &str,
 
     if (drop_shadow)
     {
-        float off_x = (2.0f * (2.2f * scale)) / virtual_w;
-        float off_y = (2.0f * (2.2f * scale)) / virtual_h;
+        float off_x = (2.0f * (1.45f * scale)) / virtual_w;
+        float off_y = (2.0f * (1.45f * scale)) / virtual_h;
         glm::vec4 shadow_col(0.04f, 0.04f, 0.06f, 0.85f * color.a);
         RenderStringNDC(str, ndc_x + off_x, ndc_y - off_y, sx, sy, shadow_col);
     }

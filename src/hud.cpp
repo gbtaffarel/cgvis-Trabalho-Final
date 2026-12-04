@@ -376,14 +376,17 @@ void Hud_Render(GLFWwindow* /*window*/, const HudState& hud, float screen_ratio,
                    glm::vec4(0.06f, 0.09f, 0.16f, 0.68f * banner_alpha));
     }
 
-    // 5) PAINEL DE AJUDA DE CONTROLES [H] (quando ativado)
+    // 5) PAINEL MODAL CENTRALIZADO DE AJUDA DE CONTROLES [H] (sem sobrepor ampulheta, banner ou debug)
+    float help_pw = std::min(540.0f, virt_w - 40.0f);
+    float help_ph = 216.0f;
+    float help_px = virt_w * 0.5f;
+    float help_py = virt_h * 0.48f;
     if (show_controls_help)
     {
-        float pw = 460.0f;
-        float ph = 205.0f;
-        float px = 22.0f + pw * 0.5f;
-        float py = virt_h - 24.0f - ph * 0.5f;
-        DrawRect2D(px, py, pw, ph, glm::vec4(0.05f, 0.08f, 0.14f, 0.78f));
+        DrawRect2D(help_px, help_py, help_pw + 4.0f, help_ph + 4.0f,
+                   glm::vec4(0.62f, 0.82f, 1.0f, 0.45f));
+        DrawRect2D(help_px, help_py, help_pw, help_ph,
+                   glm::vec4(0.05f, 0.08f, 0.14f, 0.86f));
     }
 
     glBindVertexArray(0);
@@ -443,7 +446,12 @@ void Hud_Render(GLFWwindow* /*window*/, const HudState& hud, float screen_ratio,
                                        virt_w, virt_h, 1.25f, msg_col, TEXT_ALIGN_CENTER, true);
     }
 
-    // Dica sutil ou painel expandido de controles no canto superior esquerdo
+    // Dica compacta no canto superior esquerdo e painel centralizado [H] quando ativo
+    const char* top_hint = show_controls_help ? "[H] Fechar Ajuda  [F3] Debug" : "[H] Controles  [F3] Debug";
+    TextRendering_PrintStringOrtho(top_hint, 18.0f, virt_h - 32.0f,
+                                   virt_w, virt_h, 0.88f, glm::vec4(0.95f, 0.97f, 1.0f, 0.82f),
+                                   TEXT_ALIGN_LEFT, true);
+
     if (show_controls_help)
     {
         const char* cam_names[3] = { "3a Pessoa", "1a Pessoa", "Orbital Mouse" };
@@ -451,25 +459,19 @@ void Hud_Render(GLFWwindow* /*window*/, const HudState& hud, float screen_ratio,
         char cam_line[64];
         snprintf(cam_line, sizeof(cam_line), "[C] Camera (%s)   [Q/E] Orbitar", cam_label);
 
-        float lx = 38.0f;
-        float top_y = virt_h - 52.0f;
-        float step = 25.0f;
+        float lx = help_px - help_pw * 0.5f + 22.0f;
+        float top_y = help_py + help_ph * 0.5f - 34.0f;
+        float step = 26.0f;
         glm::vec4 title_col(1.0f, 0.86f, 0.28f, 1.0f);
         glm::vec4 body_col(0.92f, 0.95f, 1.0f, 1.0f);
 
-        TextRendering_PrintStringOrtho("CONTROLES (Kula World)", lx, top_y, virt_w, virt_h, 1.15f, title_col, TEXT_ALIGN_LEFT, true);
-        TextRendering_PrintStringOrtho("[W/UP] Avancar        [S/DOWN] Recuar", lx, top_y - 1.0f * step, virt_w, virt_h, 1.0f, body_col, TEXT_ALIGN_LEFT, true);
-        TextRendering_PrintStringOrtho("[A/LEFT] Girar -90    [D/RIGHT] Girar +90", lx, top_y - 2.0f * step, virt_w, virt_h, 1.0f, body_col, TEXT_ALIGN_LEFT, true);
-        TextRendering_PrintStringOrtho("[SPACE] Saltar (Curva Bezier)", lx, top_y - 3.0f * step, virt_w, virt_h, 1.0f, body_col, TEXT_ALIGN_LEFT, true);
-        TextRendering_PrintStringOrtho(cam_line, lx, top_y - 4.0f * step, virt_w, virt_h, 1.0f, body_col, TEXT_ALIGN_LEFT, true);
-        TextRendering_PrintStringOrtho("[BACKSPACE] Reiniciar  [R] Recarregar Shaders", lx, top_y - 5.0f * step, virt_w, virt_h, 1.0f, body_col, TEXT_ALIGN_LEFT, true);
-        TextRendering_PrintStringOrtho("[H] Fechar Ajuda  [F2] HUD  [F3] Debug", lx, top_y - 6.0f * step, virt_w, virt_h, 1.0f, glm::vec4(0.75f, 0.85f, 0.96f, 1.0f), TEXT_ALIGN_LEFT, true);
-    }
-    else
-    {
-        TextRendering_PrintStringOrtho("[H] Controles  [F3] Debug", 18.0f, virt_h - 32.0f,
-                                       virt_w, virt_h, 0.92f, glm::vec4(0.95f, 0.97f, 1.0f, 0.78f),
-                                       TEXT_ALIGN_LEFT, true);
+        TextRendering_PrintStringOrtho("CONTROLES - KULA WORLD", help_px, top_y, virt_w, virt_h, 1.15f, title_col, TEXT_ALIGN_CENTER, true);
+        TextRendering_PrintStringOrtho("[W/UP] Avancar        [S/DOWN] Recuar", lx, top_y - 1.1f * step, virt_w, virt_h, 0.98f, body_col, TEXT_ALIGN_LEFT, true);
+        TextRendering_PrintStringOrtho("[A/LEFT] Girar -90    [D/RIGHT] Girar +90", lx, top_y - 2.1f * step, virt_w, virt_h, 0.98f, body_col, TEXT_ALIGN_LEFT, true);
+        TextRendering_PrintStringOrtho("[SPACE] Saltar (Curva Bezier)", lx, top_y - 3.1f * step, virt_w, virt_h, 0.98f, body_col, TEXT_ALIGN_LEFT, true);
+        TextRendering_PrintStringOrtho(cam_line, lx, top_y - 4.1f * step, virt_w, virt_h, 0.98f, body_col, TEXT_ALIGN_LEFT, true);
+        TextRendering_PrintStringOrtho("[BACKSPACE] Reiniciar  [R] Shaders  [P/O] Proj", lx, top_y - 5.1f * step, virt_w, virt_h, 0.98f, body_col, TEXT_ALIGN_LEFT, true);
+        TextRendering_PrintStringOrtho("[H] Fechar Ajuda  [F2] HUD  [F3] Debug", help_px, top_y - 6.2f * step, virt_w, virt_h, 0.95f, glm::vec4(0.75f, 0.88f, 1.0f, 1.0f), TEXT_ALIGN_CENTER, true);
     }
 
     // Restaura estado do pipeline 3D

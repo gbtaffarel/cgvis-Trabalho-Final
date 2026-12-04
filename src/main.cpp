@@ -2290,100 +2290,84 @@ void TextRendering_ShowModelViewProjection(
 
 // Escrevemos na tela os ângulos de Euler definidos nas variáveis globais
 // g_AngleX, g_AngleY, e g_AngleZ (overlay de depuração F3, canto superior direito).
-void TextRendering_ShowEulerAngles(GLFWwindow* window)
+void TextRendering_ShowEulerAngles(GLFWwindow* /*window*/)
 {
     if ( !g_ShowDebugOverlay )
         return;
 
-    float pad = TextRendering_LineHeight(window);
-    float charwidth = TextRendering_CharWidth(window);
+    const float virt_h = 720.0f;
+    const float virt_w = virt_h * std::max(0.25f, g_ScreenRatio);
 
     char buffer[80];
-    snprintf(buffer, sizeof(buffer), "Euler = Z(%.2f)*Y(%.2f)*X(%.2f)", g_AngleZ, g_AngleY, g_AngleX);
-
-    float w = TextRendering_MeasureStringWidth(window, buffer, 0.85f);
-    TextRendering_PrintStringColored(window, buffer, 1.0f - w - charwidth, 1.0f - 3.3f * pad, 0.85f,
-                                     glm::vec4(0.92f, 0.96f, 1.0f, 1.0f), true);
+    snprintf(buffer, sizeof(buffer), "Euler Z(%.2f) Y(%.2f) X(%.2f)", g_AngleZ, g_AngleY, g_AngleX);
+    TextRendering_PrintStringOrtho(buffer, virt_w - 16.0f, virt_h - 74.0f, virt_w, virt_h,
+                                   0.74f, glm::vec4(0.92f, 0.96f, 1.0f, 1.0f), TEXT_ALIGN_RIGHT, true);
 }
 
 // Exibe telemetria técnica da bola e da partida no overlay de depuração (F3),
-// posicionada no quadrante superior esquerdo para não sobrepor a HUD do jogador.
-void TextRendering_ShowBallHUD(GLFWwindow* window)
+// alinhada no espaço virtual 720p no canto superior esquerdo para nunca sobrepor a HUD.
+void TextRendering_ShowBallHUD(GLFWwindow* /*window*/)
 {
     if ( !g_ShowDebugOverlay )
         return;
 
-    float pad = TextRendering_LineHeight(window);
-    float charwidth = TextRendering_CharWidth(window);
-    float scale = 0.85f;
-    glm::vec4 debug_col(0.94f, 0.98f, 1.0f, 1.0f);
+    const float virt_h = 720.0f;
+    const float virt_w = virt_h * std::max(0.25f, g_ScreenRatio);
+    const glm::vec4 debug_col(0.94f, 0.98f, 1.0f, 1.0f);
 
     const char* cam_names[3] = {
         "3a Pessoa",
         "1a Pessoa",
-        "Orbital Mouse"
+        "Orbital"
     };
 
     glm::vec4 grav = -g_Ball.up;
-    char line1[256];
+    char line1[128];
     snprintf(
         line1, sizeof(line1),
-        "[DEBUG] Bloco:(%d,%d,%d) | Grav:(%.0f,%.0f,%.0f) | Vel:%.2f",
+        "[DEBUG] Bloco:(%d,%d,%d) Grav:(%.0f,%.0f,%.0f)",
         g_Ball.current_block.x, g_Ball.current_block.y, g_Ball.current_block.z,
-        grav.x, grav.y, grav.z,
-        g_Ball.speed
+        grav.x, grav.y, grav.z
     );
 
-    char line2[256];
+    char line2[128];
     snprintf(
         line2, sizeof(line2),
-        "Elev.Bezier:%.2f | Squish:(%.2f,%.2f) | Cam:%s",
+        "Vel:%.2f Bezier:%.2f Sq:(%.2f,%.2f)",
+        g_Ball.speed,
         g_Ball.jump_elevation,
-        g_Ball.squish_normal_scale, g_Ball.squish_tangent_scale,
-        cam_names[(int)g_CameraMode]
+        g_Ball.squish_normal_scale, g_Ball.squish_tangent_scale
     );
 
-    int bonus_count = 0;
-    for (bool b : g_Game.bonus_collected)
-        if (b) bonus_count++;
-
-    char line3[256];
+    char line3[128];
     snprintf(
         line3, sizeof(line3),
-        "T:%.1fs | Pts:%d | Chaves:%d/%d | Moedas:%d/%d | Frutas:%d/%d | Saida:%s",
-        g_Game.time_remaining,
-        g_Game.score,
-        g_Game.keys_collected, g_Game.total_keys,
-        g_Game.coins_collected, g_Game.total_coins,
-        bonus_count, (int)g_Game.bonus_collected.size(),
+        "Cam:%s | Saida:%s",
+        cam_names[(int)g_CameraMode],
         AreAllKeysCollected(g_Game) ? "ABERTA" : "TRANCADA"
     );
 
-    // Desloca para baixo se o painel de controles [H] estiver aberto
-    float start_y = (g_ShowHud && g_ShowControlsHelp) ? (1.0f - 12.5f * pad) : (1.0f - 2.6f * pad);
-    float x = -1.0f + charwidth;
-    TextRendering_PrintStringColored(window, line1, x, start_y, scale, debug_col, true);
-    TextRendering_PrintStringColored(window, line2, x, start_y - 1.05f * pad, scale, debug_col, true);
-    TextRendering_PrintStringColored(window, line3, x, start_y - 2.10f * pad, scale, debug_col, true);
+    TextRendering_PrintStringOrtho(line1, 18.0f, virt_h - 56.0f, virt_w, virt_h, 0.74f, debug_col, TEXT_ALIGN_LEFT, true);
+    TextRendering_PrintStringOrtho(line2, 18.0f, virt_h - 76.0f, virt_w, virt_h, 0.74f, debug_col, TEXT_ALIGN_LEFT, true);
+    TextRendering_PrintStringOrtho(line3, 18.0f, virt_h - 96.0f, virt_w, virt_h, 0.74f, debug_col, TEXT_ALIGN_LEFT, true);
 }
 
 // Escrevemos na tela qual matriz de projeção está sendo utilizada (overlay F3).
-void TextRendering_ShowProjection(GLFWwindow* window)
+void TextRendering_ShowProjection(GLFWwindow* /*window*/)
 {
     if ( !g_ShowDebugOverlay )
         return;
 
-    float lineheight = TextRendering_LineHeight(window);
-    float charwidth = TextRendering_CharWidth(window);
-
+    const float virt_h = 720.0f;
+    const float virt_w = virt_h * std::max(0.25f, g_ScreenRatio);
     const char* proj_str = g_UsePerspectiveProjection ? "Perspective" : "Orthographic";
-    float w = TextRendering_MeasureStringWidth(window, proj_str, 0.90f);
-    TextRendering_PrintStringColored(window, proj_str, 1.0f - w - charwidth, 1.0f - 2.15f * lineheight, 0.90f,
-                                     glm::vec4(0.92f, 0.96f, 1.0f, 1.0f), true);
+
+    TextRendering_PrintStringOrtho(proj_str, virt_w - 16.0f, virt_h - 52.0f, virt_w, virt_h,
+                                   0.78f, glm::vec4(0.92f, 0.96f, 1.0f, 1.0f), TEXT_ALIGN_RIGHT, true);
 }
 
 // Escrevemos na tela o número de quadros renderizados por segundo (overlay F3).
-void TextRendering_ShowFramesPerSecond(GLFWwindow* window)
+void TextRendering_ShowFramesPerSecond(GLFWwindow* /*window*/)
 {
     if ( !g_ShowDebugOverlay )
         return;
@@ -2410,12 +2394,11 @@ void TextRendering_ShowFramesPerSecond(GLFWwindow* window)
         ellapsed_frames = 0;
     }
 
-    float lineheight = TextRendering_LineHeight(window);
-    float charwidth = TextRendering_CharWidth(window);
+    const float virt_h = 720.0f;
+    const float virt_w = virt_h * std::max(0.25f, g_ScreenRatio);
 
-    float w = TextRendering_MeasureStringWidth(window, buffer, 0.95f);
-    TextRendering_PrintStringColored(window, buffer, 1.0f - w - charwidth, 1.0f - 1.05f * lineheight, 0.95f,
-                                     glm::vec4(0.82f, 1.0f, 0.86f, 1.0f), true);
+    TextRendering_PrintStringOrtho(buffer, virt_w - 16.0f, virt_h - 30.0f, virt_w, virt_h,
+                                   0.84f, glm::vec4(0.82f, 1.0f, 0.86f, 1.0f), TEXT_ALIGN_RIGHT, true);
 }
 
 // Função para debugging: imprime no terminal todas informações de um modelo
