@@ -10,6 +10,7 @@ layout (location = 2) in vec2 texture_coefficients;
 uniform mat4 model;
 uniform mat4 view;
 uniform mat4 projection;
+uniform mat4 light_space_matrix;
 
 // Atributos de vértice que serão gerados como saída ("out") pelo Vertex Shader.
 // ** Estes serão interpolados pelo rasterizador! ** gerando, assim, valores
@@ -17,6 +18,7 @@ uniform mat4 projection;
 // Shader. Veja o arquivo "shader_fragment.glsl".
 out vec4 position_world;
 out vec4 position_model;
+out vec4 position_light_space;
 out vec4 normal;
 out vec2 texcoords;
 
@@ -52,6 +54,9 @@ void main()
 
     // Posição do vértice atual no sistema de coordenadas global (World).
     position_world = model * model_coefficients;
+
+    // Posição do vértice no espaço da fonte de luz direcional (Shadow Mapping)
+    position_light_space = light_space_matrix * position_world;
 
     // Posição do vértice atual no sistema de coordenadas local do modelo.
     position_model = model_coefficients;

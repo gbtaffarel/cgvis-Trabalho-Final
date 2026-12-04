@@ -9,6 +9,7 @@ set(SOURCES
   src/main.cpp
   src/correcao.cpp
   src/textrendering.cpp
+  src/hud.cpp
   src/tiny_obj_loader.cpp
   src/stb_image.cpp
   src/glad.c

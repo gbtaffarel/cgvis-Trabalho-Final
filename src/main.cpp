@@ -48,7 +48,10 @@
 // Headers locais, definidos na pasta "include/"
 #include "utils.h"
 #include "matrices.h"
+#include "textrendering.h"
 #include "ball_movement.h"
+#include "level_objects.h"
+#include "hud.h"
 
 // Estrutura que representa um modelo geométrico carregado a partir de um
 // arquivo ".obj". Veja https://en.wikipedia.org/wiki/Wavefront_.obj_file .
@@ -117,9 +120,16 @@ void PopMatrix(glm::mat4& M);
 // logo após a definição de main() neste arquivo.
 void BuildTrianglesAndAddToVirtualScene(ObjModel*); // Constrói representação de um ObjModel como malha de triângulos para renderização
 void BuildCubeAndAddToVirtualScene(); // Constrói malha de cubo unitário [-1,1]^3 para os blocos das plataformas
+void BuildExitMeshAndAddToVirtualScene(); // Constrói malha do portal/placa "Exit" rotativa
+void InitSkybox(); // Carrega o Cube Map do Skybox (Aula 21) e cria o VAO cúbico
+void LoadSkyboxShaders(); // Carrega os shaders dedicados do Skybox
+void DrawSkybox(const glm::mat4& view); // Desenha o Skybox no infinito após a cena opaca
+void InitShadowMap(); // Cria FBO e textura de profundidade para sombras projetadas
+void LoadShadowShaders(); // Carrega shaders do passe de profundidade (Shadow Mapping)
+void RenderShadowPass(GLFWwindow* window, float current_time, const glm::mat4& light_space_matrix); // Passe 1 de sombra
 void ComputeNormals(ObjModel* model); // Computa normais de um ObjModel, caso não existam.
 void LoadShadersFromFiles(); // Carrega os shaders de vértice e fragmento, criando um programa de GPU
-void LoadTextureImage(const char* filename); // Função que carrega imagens de textura
+void LoadTextureImage(const char* filename, bool is_srgb = true); // Função que carrega imagens de textura
 void DrawVirtualObject(const char* object_name); // Desenha um objeto armazenado em g_VirtualScene
 GLuint LoadShader_Vertex(const char* filename);   // Carrega um vertex shader
 GLuint LoadShader_Fragment(const char* filename); // Carrega um fragment shader
@@ -127,20 +137,8 @@ void LoadShader(const char* filename, GLuint shader_id); // Função utilizada p
 GLuint CreateGpuProgram(GLuint vertex_shader_id, GLuint fragment_shader_id); // Cria um programa de GPU
 void PrintObjModelInfo(ObjModel*); // Função para debugging
 
-// Declaração de funções auxiliares para renderizar texto dentro da janela
-// OpenGL. Estas funções estão definidas no arquivo "textrendering.cpp".
-void TextRendering_Init();
-float TextRendering_LineHeight(GLFWwindow* window);
-float TextRendering_CharWidth(GLFWwindow* window);
-void TextRendering_PrintString(GLFWwindow* window, const std::string &str, float x, float y, float scale = 1.0f);
-void TextRendering_PrintMatrix(GLFWwindow* window, glm::mat4 M, float x, float y, float scale = 1.0f);
-void TextRendering_PrintVector(GLFWwindow* window, glm::vec4 v, float x, float y, float scale = 1.0f);
-void TextRendering_PrintMatrixVectorProduct(GLFWwindow* window, glm::mat4 M, glm::vec4 v, float x, float y, float scale = 1.0f);
-void TextRendering_PrintMatrixVectorProductMoreDigits(GLFWwindow* window, glm::mat4 M, glm::vec4 v, float x, float y, float scale = 1.0f);
-void TextRendering_PrintMatrixVectorProductDivW(GLFWwindow* window, glm::mat4 M, glm::vec4 v, float x, float y, float scale = 1.0f);
-
-// Funções abaixo renderizam como texto na janela OpenGL algumas matrizes e
-// outras informações do programa. Definidas após main().
+// Funções abaixo renderizam como texto na janela OpenGL informações técnicas
+// de depuração (ativadas pela tecla F3). Definidas após main().
 void TextRendering_ShowModelViewProjection(GLFWwindow* window, glm::mat4 projection, glm::mat4 view, glm::mat4 model, glm::vec4 p_model);
 void TextRendering_ShowEulerAngles(GLFWwindow* window);
 void TextRendering_ShowProjection(GLFWwindow* window);
@@ -217,8 +215,11 @@ float g_TorsoPositionY = 0.0f;
 // Variável que controla o tipo de projeção utilizada: perspectiva ou ortográfica.
 bool g_UsePerspectiveProjection = true;
 
-// Variável que controla se o texto informativo será mostrado na tela.
-bool g_ShowInfoText = true;
+// Variáveis de controle da HUD de jogador (F2), ajuda de controles (H) e overlay técnico de debug (F3).
+bool g_ShowHud = true;
+bool g_ShowControlsHelp = false;
+bool g_ShowDebugOverlay = false;
+bool g_ShowInfoText = false; // Espelha g_ShowDebugOverlay para compatibilidade com helpers do template
 
 // Variáveis que definem um programa de GPU (shaders). Veja função LoadShadersFromFiles().
 GLuint g_GpuProgramID = 0;
@@ -228,12 +229,53 @@ GLint g_projection_uniform;
 GLint g_object_id_uniform;
 GLint g_bbox_min_uniform;
 GLint g_bbox_max_uniform;
+GLint g_num_flash_lights_uniform = -1;
+GLint g_flash_light_pos_uniform = -1;
+GLint g_flash_light_color_uniform = -1;
+GLint g_flash_light_intensity_uniform = -1;
+GLint g_ball_glow_color_uniform = -1;
+GLint g_ball_glow_intensity_uniform = -1;
+
+// Fontes de luz pontuais temporárias disparadas na coleta de itens (SPEC.md / Aula 17-18)
+const int MAX_FLASH_LIGHTS = 4;
+struct CollectionFlashLight
+{
+    glm::vec4 position;
+    glm::vec3 color;
+    float timer;
+    float duration;
+    float peak_intensity;
+};
+std::vector<CollectionFlashLight> g_FlashLights;
+glm::vec3 g_BallGlowColor(1.0f, 0.90f, 0.35f);
+float g_BallGlowTimer = 0.0f;
+float g_BallGlowDuration = 0.65f;
 
 // Número de texturas carregadas pela função LoadTextureImage()
 GLuint g_NumLoadedTextures = 0;
 
-// Estado global da bola e controles de movimentação/câmera
+// Recursos do Skybox (Cube Map, unidade de textura 13)
+const GLuint SKYBOX_TEXTURE_UNIT = 13;
+GLuint g_SkyboxProgramID = 0;
+GLint  g_skybox_view_uniform = -1;
+GLint  g_skybox_projection_uniform = -1;
+GLuint g_SkyboxVAO = 0;
+GLuint g_SkyboxCubeMapID = 0;
+
+// Recursos do Shadow Mapping (FBO + depth texture na unidade 14)
+const GLuint  SHADOW_TEXTURE_UNIT = 14;
+const GLsizei SHADOW_MAP_SIZE = 2048;
+GLuint g_ShadowFBO = 0;
+GLuint g_ShadowDepthMap = 0;
+GLuint g_ShadowProgramID = 0;
+GLint  g_shadow_light_space_uniform = -1;
+GLint  g_shadow_model_uniform = -1;
+GLint  g_light_space_uniform = -1;
+
+// Estado global da bola, do nível, da HUD e controles de movimentação/câmera
 BallState  g_Ball;
+GameState  g_Game;
+HudState   g_Hud;
 CameraMode g_CameraMode   = CAMERA_THIRD_PERSON;
 bool       g_KeyWPressed  = false;
 bool       g_KeySPressed  = false;
@@ -270,7 +312,7 @@ int main(int argc, char* argv[])
     // Criamos uma janela do sistema operacional, com 800 colunas e 600 linhas
     // de pixels, e com título "INF01047 ...".
     GLFWwindow* window;
-    window = glfwCreateWindow(800, 600, "INF01047 - Seu Cartao - Seu Nome", NULL, NULL);
+    window = glfwCreateWindow(800, 600, "INF01047 - Kula World - Gabriel Taffarel (00297549) & Pedro Fantin (00228481)", NULL, NULL);
     if (!window)
     {
         glfwTerminate();
@@ -314,20 +356,20 @@ int main(int argc, char* argv[])
     //
     LoadShadersFromFiles();
 
-    // Carregamos duas imagens para serem utilizadas como textura
-    LoadTextureImage("../../data/texture/red_brick_diff_1k.jpg");      // TextureImage0
-    LoadTextureImage("../../data/texture/rocky_terrain_02_diff_1k.jpg"); // TextureImage1
-    LoadTextureImage("../../data/texture/coin_diff_1k.png"); // TextureImage2
-    LoadTextureImage("../../data/texture/key_diff_1k.png"); // TextureImage3
-    LoadTextureImage("../../data/texture/RoadLines021A_1K-PNG_NormalGL.png"); // TextureImage4
-    LoadTextureImage("../../data/texture/RoadLines021A_1K-PNG_Roughness.png"); // TextureImage5
-    LoadTextureImage("../../data/texture/RoadLines021A.png"); // TextureImage6
-    LoadTextureImage("../../data/texture/banana_diff_1k.png"); // TextureImage7
-    LoadTextureImage("../../data/texture/Metal055A_1K-JPG_Roughness.jpg"); // TextureImage8
-    LoadTextureImage("../../data/texture/spikes_diff_1k.jpeg"); // TextureImage9
-    LoadTextureImage("../../data/texture/Ground097_1K-PNG_Color.png"); // TextureImage10
-    LoadTextureImage("../../data/texture/Ground097_1K-PNG_NormalGL.png"); // TextureImage11
-    LoadTextureImage("../../data/texture/Ground097_1K-PNG_Roughness.png"); // TextureImage12
+    // Carregamos as texturas (sRGB para albedo/difusa; linear para normal/roughness)
+    LoadTextureImage("../../data/texture/red_brick_diff_1k.jpg", true);             // TextureImage0
+    LoadTextureImage("../../data/texture/rocky_terrain_02_diff_1k.jpg", true);      // TextureImage1
+    LoadTextureImage("../../data/texture/coin_diff_1k.png", true);                  // TextureImage2
+    LoadTextureImage("../../data/texture/key_diff_1k.png", true);                   // TextureImage3
+    LoadTextureImage("../../data/texture/RoadLines021A_1K-PNG_NormalGL.png", false);  // TextureImage4
+    LoadTextureImage("../../data/texture/RoadLines021A_1K-PNG_Roughness.png", false); // TextureImage5
+    LoadTextureImage("../../data/texture/RoadLines021A.png", true);                 // TextureImage6
+    LoadTextureImage("../../data/texture/banana_diff_1k.png", true);                // TextureImage7
+    LoadTextureImage("../../data/texture/Metal055A_1K-JPG_Roughness.jpg", false);   // TextureImage8
+    LoadTextureImage("../../data/texture/spikes_diff_1k.jpeg", true);               // TextureImage9
+    LoadTextureImage("../../data/texture/Ground097_1K-PNG_Color.png", true);        // TextureImage10
+    LoadTextureImage("../../data/texture/Ground097_1K-PNG_NormalGL.png", false);    // TextureImage11
+    LoadTextureImage("../../data/texture/Ground097_1K-PNG_Roughness.png", false);   // TextureImage12
 
     // Construímos a representação de objetos geométricos através de malhas de triângulos
     ObjModel spheremodel("../../data/obj/sphere.obj");
@@ -342,11 +384,13 @@ int main(int argc, char* argv[])
     ComputeNormals(&planemodel);
     BuildTrianglesAndAddToVirtualScene(&planemodel);
 
-    // Construímos a malha cúbica "the_cube" para os blocos de plataforma 3D
+    // Construímos a malha cúbica chanfrada "the_cube" e o portal rotativo "the_exit"
     BuildCubeAndAddToVirtualScene();
+    BuildExitMeshAndAddToVirtualScene();
 
-    // Inicializamos os blocos do nível de teste e o estado inicial da bola
+    // Inicializamos os blocos do nível, itens interativos e estado inicial da bola
     InitLevelBlocks();
+    InitLevelItems(g_Game, false);
     ResetBallState(g_Ball);
     ObjModel coinmodel("../../data/obj/coin.obj");
     ComputeNormals(&coinmodel);
@@ -374,8 +418,13 @@ int main(int argc, char* argv[])
         BuildTrianglesAndAddToVirtualScene(&model);
     }
 
-    // Inicializamos o código para renderização de texto.
+    // Inicializamos o Skybox (Cube Map, Aula 21), Shadow Map FBO, texto e HUD 2D ortográfica.
+    glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+    InitSkybox();
+    InitShadowMap();
     TextRendering_Init();
+    Hud_Init();
+    Hud_ResetAnimations(g_Hud);
 
     // Habilitamos o Z-buffer. Veja slides 104-116 do documento Aula_09_Projecoes.pdf.
     glEnable(GL_DEPTH_TEST);
@@ -406,11 +455,83 @@ int main(int argc, char* argv[])
         g_KeySPressed = key_s_down;
 
         // Atualizamos a física de rolamento, salto Bézier, deformação (squish) e gravidade dinâmica
-        UpdateBallPhysics(g_Ball, dt, key_w_pressed, key_s_pressed, key_w_down, key_s_down);
+        glm::vec4 prev_ball_pos = g_Ball.position_world;
+        if (!g_Game.is_dead && !g_Game.level_completed)
+        {
+            UpdateBallPhysics(g_Ball, dt, key_w_pressed, key_s_pressed, key_w_down, key_s_down);
+        }
+
+        // Atualizamos temporizador e testes de intersecção com moedas, chaves, bananas, espinhos e saída
+        UpdateLevelGameplay(g_Game, g_Ball, prev_ball_pos, dt);
+
+        // Consome eventos de coleta para disparar luzes pontuais coloridas, brilho na bola e pulsos na HUD
+        for (const CollectEvent& ev : g_Game.recent_events)
+        {
+            CollectionFlashLight fl;
+            fl.position = ev.position_world;
+            fl.color = ev.color;
+            fl.duration = (ev.type == OBJ_KEY || ev.type == OBJ_EXIT) ? 0.95f : 0.70f;
+            fl.timer = fl.duration;
+            fl.peak_intensity = (ev.type == OBJ_KEY || ev.type == OBJ_EXIT) ? 3.4f : 2.6f;
+            if ((int)g_FlashLights.size() >= MAX_FLASH_LIGHTS)
+                g_FlashLights.erase(g_FlashLights.begin());
+            g_FlashLights.push_back(fl);
+
+            g_BallGlowColor = ev.color;
+            g_BallGlowDuration = fl.duration;
+            g_BallGlowTimer = fl.duration;
+
+            Hud_TriggerScorePop(g_Hud);
+            if (ev.type == OBJ_KEY)
+                Hud_TriggerKeyPop(g_Hud);
+            else if (ev.type == OBJ_BANANA)
+                Hud_TriggerBonusPop(g_Hud);
+        }
+        g_Game.recent_events.clear();
+
+        // Sincroniza estado desacoplado e temporizadores de animação da HUD de jogador
+        Hud_Update(g_Hud, dt);
+        g_Hud.score           = g_Game.score;
+        g_Hud.target_score    = std::max(g_Game.target_score, g_Game.best_score);
+        g_Hud.time_remaining  = g_Game.time_remaining;
+        g_Hud.max_time        = g_Game.max_time;
+        g_Hud.keys_collected  = g_Game.keys_collected;
+        g_Hud.total_keys      = g_Game.total_keys;
+        g_Hud.coins_collected = g_Game.coins_collected;
+        g_Hud.total_coins     = g_Game.total_coins;
+        g_Hud.bonus_collected = g_Game.bonus_collected;
+        g_Hud.exit_unlocked   = AreAllKeysCollected(g_Game);
+        g_Hud.level_completed = g_Game.level_completed;
+        g_Hud.is_dead         = g_Game.is_dead;
+        g_Hud.time_out        = g_Game.time_out;
+        g_Hud.status_message  = g_Game.status_message;
+        g_Hud.status_timer    = g_Game.status_timer;
+
+        // Atualiza decaimento temporal dos brilhos de coleta baseado em Delta t (Aula 24)
+        for (size_t i = 0; i < g_FlashLights.size(); )
+        {
+            g_FlashLights[i].timer -= dt;
+            if (g_FlashLights[i].timer <= 0.0f)
+                g_FlashLights.erase(g_FlashLights.begin() + i);
+            else
+                ++i;
+        }
+        if (g_BallGlowTimer > 0.0f)
+            g_BallGlowTimer = std::max(0.0f, g_BallGlowTimer - dt);
 
         // Aqui executamos as operações de renderização
 
-        // Definimos a cor do "fundo" do framebuffer (azul celeste inspirado no Kula World)
+        // Passe 1 (Shadow Mapping): renderizamos bola e itens (exceto plataformas) no depth map da luz principal
+        glm::vec4 main_light_dir = glm::vec4(0.65f, 1.0f, 0.55f, 0.0f);
+        main_light_dir = main_light_dir / norm(main_light_dir);
+        glm::vec4 level_center(2.0f, 2.0f, -9.0f, 1.0f);
+        glm::vec4 light_pos = level_center + 24.0f * main_light_dir;
+        glm::mat4 light_view = Matrix_Camera_View(light_pos, level_center - light_pos, glm::vec4(0.0f, 1.0f, 0.0f, 0.0f));
+        glm::mat4 light_proj = Matrix_Orthographic(-18.0f, 18.0f, -18.0f, 18.0f, -1.0f, -55.0f);
+        glm::mat4 light_space_matrix = light_proj * light_view;
+        RenderShadowPass(window, current_time, light_space_matrix);
+
+        // Definimos a cor do "fundo" do framebuffer (fallback antes do Skybox)
         //           R     G     B     A
         glClearColor(0.32f, 0.56f, 0.85f, 1.0f);
 
@@ -421,6 +542,9 @@ int main(int argc, char* argv[])
         // Pedimos para a GPU utilizar o programa de GPU criado acima (contendo
         // os shaders de vértice e fragmentos).
         glUseProgram(g_GpuProgramID);
+        glUniformMatrix4fv(g_light_space_uniform, 1, GL_FALSE, glm::value_ptr(light_space_matrix));
+        glActiveTexture(GL_TEXTURE0 + SHADOW_TEXTURE_UNIT);
+        glBindTexture(GL_TEXTURE_2D, g_ShadowDepthMap);
 
         // Definição dos parâmetros da câmera conforme o modo selecionado (tecla C)
         glm::vec4 camera_position_c;
@@ -503,22 +627,47 @@ int main(int argc, char* argv[])
         glUniformMatrix4fv(g_view_uniform       , 1 , GL_FALSE , glm::value_ptr(view));
         glUniformMatrix4fv(g_projection_uniform , 1 , GL_FALSE , glm::value_ptr(projection));
 
-        #define SPHERE 0
-        #define BUNNY  1
-        #define PLANE  2
-        #define COIN   3
-        #define KEY    4
-        #define BANANA 5
-        #define BLOCK  6
-        #define SPIKES 7
+        // Enviamos as luzes pontuais temporárias de coleta e o brilho da bola
+        glm::vec4 flash_pos[MAX_FLASH_LIGHTS];
+        glm::vec3 flash_col[MAX_FLASH_LIGHTS];
+        float     flash_int[MAX_FLASH_LIGHTS];
+        int active_flashes = (int)std::min(g_FlashLights.size(), (size_t)MAX_FLASH_LIGHTS);
+        for (int i = 0; i < active_flashes; ++i)
+        {
+            float t_norm = g_FlashLights[i].timer / std::max(g_FlashLights[i].duration, 1e-4f);
+            flash_pos[i] = g_FlashLights[i].position;
+            flash_col[i] = g_FlashLights[i].color;
+            flash_int[i] = g_FlashLights[i].peak_intensity * (t_norm * t_norm);
+        }
+        glUniform1i(g_num_flash_lights_uniform, active_flashes);
+        if (active_flashes > 0)
+        {
+            glUniform4fv(g_flash_light_pos_uniform, active_flashes, glm::value_ptr(flash_pos[0]));
+            glUniform3fv(g_flash_light_color_uniform, active_flashes, glm::value_ptr(flash_col[0]));
+            glUniform1fv(g_flash_light_intensity_uniform, active_flashes, flash_int);
+        }
+        float glow_t = (g_BallGlowDuration > 1e-4f) ? (g_BallGlowTimer / g_BallGlowDuration) : 0.0f;
+        glUniform3fv(g_ball_glow_color_uniform, 1, glm::value_ptr(g_BallGlowColor));
+        glUniform1f(g_ball_glow_intensity_uniform, glow_t * glow_t);
 
-        // Desenhamos todos os blocos 3D das plataformas do nível
+        #define SPHERE        0
+        #define BUNNY         1
+        #define PLANE         2
+        #define COIN          3
+        #define KEY           4
+        #define BANANA        5
+        #define BLOCK         6
+        #define SPIKES        7
+        #define EXIT_LOCKED   8
+        #define EXIT_UNLOCKED 9
+
+        // Desenhamos todos os blocos 3D chanfrados das plataformas do nível
         for (const GridCoord& blk : GetLevelBlocks())
         {
             glm::vec4 center = BlockCenterWorld(blk);
             model = Matrix_Translate(center.x, center.y, center.z);
             glUniformMatrix4fv(g_model_uniform, 1, GL_FALSE, glm::value_ptr(model));
-            glUniform1i(g_object_id_uniform, PLANE);
+            glUniform1i(g_object_id_uniform, BLOCK);
             DrawVirtualObject("the_cube");
         }
 
@@ -531,28 +680,62 @@ int main(int argc, char* argv[])
             DrawVirtualObject("the_sphere");
         }
 
-        // Desenhamos o coelho na ilha final como marcador visual de chegada após o salto
-        model = Matrix_Translate(1.0f * BLOCK_SIZE, 1.4f, -8.0f * BLOCK_SIZE)
-              * Matrix_Scale(0.35f, 0.35f, 0.35f)
-              * Matrix_Rotate_Y(current_time * 1.2f);
-        glUniformMatrix4fv(g_model_uniform, 1 , GL_FALSE , glm::value_ptr(model));
-        glUniform1i(g_object_id_uniform, BUNNY);
-        DrawVirtualObject("the_bunny");
+        // Desenhamos todas as instâncias de moedas, chaves, frutas bônus (banana), espinhos e saída
+        bool exit_unlocked = AreAllKeysCollected(g_Game);
+        for (const LevelItem& item : g_Game.items)
+        {
+            if (item.collected)
+                continue;
 
-        // Imprimimos na tela informações de estado e controles da bola
-        TextRendering_ShowBallHUD(window);
+            model = GetLevelItemModelMatrix(item, current_time, exit_unlocked);
+            glUniformMatrix4fv(g_model_uniform, 1, GL_FALSE, glm::value_ptr(model));
+
+            if (item.type == OBJ_COIN)
+            {
+                glUniform1i(g_object_id_uniform, COIN);
+                DrawVirtualObject("the_coin");
+            }
+            else if (item.type == OBJ_KEY)
+            {
+                glUniform1i(g_object_id_uniform, KEY);
+                DrawVirtualObject("the_key");
+            }
+            else if (item.type == OBJ_BANANA)
+            {
+                glUniform1i(g_object_id_uniform, BANANA);
+                DrawVirtualObject("the_banana");
+            }
+            else if (item.type == OBJ_SPIKE)
+            {
+                glUniform1i(g_object_id_uniform, SPIKES);
+                DrawVirtualObject("the_spikes");
+            }
+            else if (item.type == OBJ_EXIT)
+            {
+                glUniform1i(g_object_id_uniform, exit_unlocked ? EXIT_UNLOCKED : EXIT_LOCKED);
+                DrawVirtualObject("the_exit");
+            }
+        }
+
         if(displaySamples) DisplaySampleObjects(model);
 
-        // Imprimimos na tela os ângulos de Euler que controlam a rotação do
-        // terceiro cubo.
-        TextRendering_ShowEulerAngles(window);
+        // Desenhamos o Skybox (Environment Cube no infinito) com GL_LEQUAL antes da HUD
+        DrawSkybox(view);
 
-        // Imprimimos na informação sobre a matriz de projeção sendo utilizada.
-        TextRendering_ShowProjection(window);
+        // Renderizamos a HUD 2D ortográfica de jogador (estilo Kula World, tecla F2 / ajuda H)
+        if (g_ShowHud)
+        {
+            Hud_Render(window, g_Hud, g_ScreenRatio, g_ShowControlsHelp, (int)g_CameraMode);
+        }
 
-        // Imprimimos na tela informação sobre o número de quadros renderizados
-        // por segundo (frames per second).
-        TextRendering_ShowFramesPerSecond(window);
+        // Overlay técnico de depuração separado da HUD do jogador (tecla F3)
+        if (g_ShowDebugOverlay)
+        {
+            TextRendering_ShowBallHUD(window);
+            TextRendering_ShowEulerAngles(window);
+            TextRendering_ShowProjection(window);
+            TextRendering_ShowFramesPerSecond(window);
+        }
 
         // O framebuffer onde OpenGL executa as operações de renderização não
         // é o mesmo que está sendo mostrado para o usuário, caso contrário
@@ -646,7 +829,7 @@ void DisplaySampleObjects(glm::mat4 &model){
 
 
 // Função que carrega uma imagem para ser utilizada como textura
-void LoadTextureImage(const char* filename)
+void LoadTextureImage(const char* filename, bool is_srgb)
 {
     printf("Carregando imagem \"%s\"... ", filename);
 
@@ -688,7 +871,8 @@ void LoadTextureImage(const char* filename)
     GLuint textureunit = g_NumLoadedTextures;
     glActiveTexture(GL_TEXTURE0 + textureunit);
     glBindTexture(GL_TEXTURE_2D, texture_id);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, data);
+    GLint internal_format = is_srgb ? GL_SRGB8 : GL_RGB8;
+    glTexImage2D(GL_TEXTURE_2D, 0, internal_format, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, data);
     glGenerateMipmap(GL_TEXTURE_2D);
     glBindSampler(textureunit, sampler_id);
 
@@ -768,10 +952,17 @@ void LoadShadersFromFiles()
     // (GPU)! Veja arquivo "shader_vertex.glsl" e "shader_fragment.glsl".
     g_model_uniform      = glGetUniformLocation(g_GpuProgramID, "model"); // Variável da matriz "model"
     g_view_uniform       = glGetUniformLocation(g_GpuProgramID, "view"); // Variável da matriz "view" em shader_vertex.glsl
-    g_projection_uniform = glGetUniformLocation(g_GpuProgramID, "projection"); // Variável da matriz "projection" em shader_vertex.glsl
-    g_object_id_uniform  = glGetUniformLocation(g_GpuProgramID, "object_id"); // Variável "object_id" em shader_fragment.glsl
-    g_bbox_min_uniform   = glGetUniformLocation(g_GpuProgramID, "bbox_min");
-    g_bbox_max_uniform   = glGetUniformLocation(g_GpuProgramID, "bbox_max");
+    g_projection_uniform            = glGetUniformLocation(g_GpuProgramID, "projection"); // Variável da matriz "projection" em shader_vertex.glsl
+    g_light_space_uniform           = glGetUniformLocation(g_GpuProgramID, "light_space_matrix");
+    g_object_id_uniform             = glGetUniformLocation(g_GpuProgramID, "object_id"); // Variável "object_id" em shader_fragment.glsl
+    g_bbox_min_uniform              = glGetUniformLocation(g_GpuProgramID, "bbox_min");
+    g_bbox_max_uniform              = glGetUniformLocation(g_GpuProgramID, "bbox_max");
+    g_num_flash_lights_uniform      = glGetUniformLocation(g_GpuProgramID, "num_flash_lights");
+    g_flash_light_pos_uniform       = glGetUniformLocation(g_GpuProgramID, "flash_light_pos");
+    g_flash_light_color_uniform     = glGetUniformLocation(g_GpuProgramID, "flash_light_color");
+    g_flash_light_intensity_uniform = glGetUniformLocation(g_GpuProgramID, "flash_light_intensity");
+    g_ball_glow_color_uniform       = glGetUniformLocation(g_GpuProgramID, "ball_glow_color");
+    g_ball_glow_intensity_uniform   = glGetUniformLocation(g_GpuProgramID, "ball_glow_intensity");
 
     // Variáveis em "shader_fragment.glsl" para acesso das imagens de textura
     glUseProgram(g_GpuProgramID);
@@ -788,7 +979,216 @@ void LoadShadersFromFiles()
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage10"), 10);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage11"), 11);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage12"), 12);
+    glUniform1i(glGetUniformLocation(g_GpuProgramID, "SkyboxCubeMap"), SKYBOX_TEXTURE_UNIT);
+    glUniform1i(glGetUniformLocation(g_GpuProgramID, "ShadowMap"), SHADOW_TEXTURE_UNIT);
     glUseProgram(0);
+
+    LoadSkyboxShaders();
+    LoadShadowShaders();
+}
+
+void LoadSkyboxShaders()
+{
+    GLuint vs = LoadShader_Vertex("../../src/shader_skybox_vertex.glsl");
+    GLuint fs = LoadShader_Fragment("../../src/shader_skybox_fragment.glsl");
+    if (g_SkyboxProgramID != 0)
+        glDeleteProgram(g_SkyboxProgramID);
+
+    g_SkyboxProgramID = CreateGpuProgram(vs, fs);
+    g_skybox_view_uniform = glGetUniformLocation(g_SkyboxProgramID, "view");
+    g_skybox_projection_uniform = glGetUniformLocation(g_SkyboxProgramID, "projection");
+
+    glUseProgram(g_SkyboxProgramID);
+    glUniform1i(glGetUniformLocation(g_SkyboxProgramID, "SkyboxCubeMap"), SKYBOX_TEXTURE_UNIT);
+    glUseProgram(0);
+}
+
+void InitSkybox()
+{
+    const char* faces[6] = {
+        "../../data/texture/skybox/px.png",
+        "../../data/texture/skybox/nx.png",
+        "../../data/texture/skybox/py.png",
+        "../../data/texture/skybox/ny.png",
+        "../../data/texture/skybox/pz.png",
+        "../../data/texture/skybox/nz.png"
+    };
+
+    glGenTextures(1, &g_SkyboxCubeMapID);
+    glActiveTexture(GL_TEXTURE0 + SKYBOX_TEXTURE_UNIT);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, g_SkyboxCubeMapID);
+
+    // Em Cube Maps OpenGL, as faces NÃO devem ser invertidas verticalmente
+    stbi_set_flip_vertically_on_load(false);
+    for (int i = 0; i < 6; ++i)
+    {
+        int w = 0, h = 0, ch = 0;
+        unsigned char* data = stbi_load(faces[i], &w, &h, &ch, 3);
+        if (!data)
+        {
+            fprintf(stderr, "ERROR: Cannot open skybox image \"%s\".\n", faces[i]);
+            std::exit(EXIT_FAILURE);
+        }
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_SRGB8, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, data);
+        stbi_image_free(data);
+    }
+
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+
+    static const float skybox_vertices[] = {
+        -1.0f,  1.0f, -1.0f,  -1.0f, -1.0f, -1.0f,   1.0f, -1.0f, -1.0f,
+         1.0f, -1.0f, -1.0f,   1.0f,  1.0f, -1.0f,  -1.0f,  1.0f, -1.0f,
+
+        -1.0f, -1.0f,  1.0f,  -1.0f, -1.0f, -1.0f,  -1.0f,  1.0f, -1.0f,
+        -1.0f,  1.0f, -1.0f,  -1.0f,  1.0f,  1.0f,  -1.0f, -1.0f,  1.0f,
+
+         1.0f, -1.0f, -1.0f,   1.0f, -1.0f,  1.0f,   1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,   1.0f,  1.0f, -1.0f,   1.0f, -1.0f, -1.0f,
+
+        -1.0f, -1.0f,  1.0f,  -1.0f,  1.0f,  1.0f,   1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,   1.0f, -1.0f,  1.0f,  -1.0f, -1.0f,  1.0f,
+
+        -1.0f,  1.0f, -1.0f,   1.0f,  1.0f, -1.0f,   1.0f,  1.0f,  1.0f,
+         1.0f,  1.0f,  1.0f,  -1.0f,  1.0f,  1.0f,  -1.0f,  1.0f, -1.0f,
+
+        -1.0f, -1.0f, -1.0f,  -1.0f, -1.0f,  1.0f,   1.0f, -1.0f, -1.0f,
+         1.0f, -1.0f, -1.0f,  -1.0f, -1.0f,  1.0f,   1.0f, -1.0f,  1.0f
+    };
+
+    GLuint vbo = 0;
+    glGenVertexArrays(1, &g_SkyboxVAO);
+    glGenBuffers(1, &vbo);
+    glBindVertexArray(g_SkyboxVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(skybox_vertices), skybox_vertices, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+}
+
+void DrawSkybox(const glm::mat4& view)
+{
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+
+    glm::mat4 skybox_proj = Matrix_Perspective(3.141592f / 3.0f, g_ScreenRatio, -0.1f, -10.0f);
+
+    glUseProgram(g_SkyboxProgramID);
+    glUniformMatrix4fv(g_skybox_view_uniform, 1, GL_FALSE, glm::value_ptr(view));
+    glUniformMatrix4fv(g_skybox_projection_uniform, 1, GL_FALSE, glm::value_ptr(skybox_proj));
+
+    glActiveTexture(GL_TEXTURE0 + SKYBOX_TEXTURE_UNIT);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, g_SkyboxCubeMapID);
+
+    glBindVertexArray(g_SkyboxVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    glBindVertexArray(0);
+
+    glUseProgram(0);
+    glEnable(GL_CULL_FACE);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LESS);
+}
+
+void LoadShadowShaders()
+{
+    GLuint vs = LoadShader_Vertex("../../src/shader_shadow_vertex.glsl");
+    GLuint fs = LoadShader_Fragment("../../src/shader_shadow_fragment.glsl");
+    if (g_ShadowProgramID != 0)
+        glDeleteProgram(g_ShadowProgramID);
+
+    g_ShadowProgramID = CreateGpuProgram(vs, fs);
+    g_shadow_light_space_uniform = glGetUniformLocation(g_ShadowProgramID, "light_space_matrix");
+    g_shadow_model_uniform = glGetUniformLocation(g_ShadowProgramID, "model");
+}
+
+void InitShadowMap()
+{
+    glGenFramebuffers(1, &g_ShadowFBO);
+    glGenTextures(1, &g_ShadowDepthMap);
+
+    glActiveTexture(GL_TEXTURE0 + SHADOW_TEXTURE_UNIT);
+    glBindTexture(GL_TEXTURE_2D, g_ShadowDepthMap);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE,
+                 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+    float border_color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border_color);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, g_ShadowFBO);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, g_ShadowDepthMap, 0);
+    glDrawBuffer(GL_NONE);
+    glReadBuffer(GL_NONE);
+
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+    {
+        fprintf(stderr, "ERROR: Shadow FBO incomplete!\n");
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void RenderShadowPass(GLFWwindow* window, float current_time, const glm::mat4& light_space_matrix)
+{
+    glViewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_ShadowFBO);
+    glClear(GL_DEPTH_BUFFER_BIT);
+
+    glUseProgram(g_ShadowProgramID);
+    glUniformMatrix4fv(g_shadow_light_space_uniform, 1, GL_FALSE, glm::value_ptr(light_space_matrix));
+
+    auto draw_geometry_only = [](const char* object_name)
+    {
+        const SceneObject& obj = g_VirtualScene[object_name];
+        glBindVertexArray(obj.vertex_array_object_id);
+        glDrawElements(obj.rendering_mode, (GLsizei)obj.num_indices, GL_UNSIGNED_INT,
+                       (void*)(obj.first_index * sizeof(GLuint)));
+        glBindVertexArray(0);
+    };
+
+    // Somente objetos exceto plataformas projetam sombra (SPEC.md):
+    // 1) A bola (projeta sombra inclusive em 1ª pessoa)
+    glm::mat4 model = GetBallModelMatrix(g_Ball);
+    glUniformMatrix4fv(g_shadow_model_uniform, 1, GL_FALSE, glm::value_ptr(model));
+    draw_geometry_only("the_sphere");
+
+    // 2) Moedas, chaves, bananas, espinhos e saída
+    bool exit_unlocked = AreAllKeysCollected(g_Game);
+    for (const LevelItem& item : g_Game.items)
+    {
+        if (item.collected)
+            continue;
+
+        model = GetLevelItemModelMatrix(item, current_time, exit_unlocked);
+        glUniformMatrix4fv(g_shadow_model_uniform, 1, GL_FALSE, glm::value_ptr(model));
+
+        if (item.type == OBJ_COIN)
+            draw_geometry_only("the_coin");
+        else if (item.type == OBJ_KEY)
+            draw_geometry_only("the_key");
+        else if (item.type == OBJ_BANANA)
+            draw_geometry_only("the_banana");
+        else if (item.type == OBJ_SPIKE)
+            draw_geometry_only("the_spikes");
+        else if (item.type == OBJ_EXIT)
+            draw_geometry_only("the_exit");
+    }
+
+    glUseProgram(0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    int fb_w = 800, fb_h = 600;
+    glfwGetFramebufferSize(window, &fb_w, &fb_h);
+    glViewport(0, 0, fb_w, fb_h);
 }
 
 // Função que pega a matriz M e guarda a mesma no topo da pilha
@@ -1078,68 +1478,142 @@ void BuildTrianglesAndAddToVirtualScene(ObjModel* model)
     glBindVertexArray(0);
 }
 
-// Constrói uma malha cúbica em [-1, 1]^3 com 6 faces orientadas (GL_CCW),
-// normais externas e coordenadas UV [0, 1]^2 em cada face, adicionando "the_cube"
-// em g_VirtualScene para representar os blocos de plataforma 3D.
+// Constrói uma malha cúbica chanfrada em [-1, 1]^3 com 6 faces planas,
+// 12 chanfros de aresta e 8 chanfros de canto, mantendo vértices e normais
+// independentes por faceta (sem suavizar arestas vivas, Aula 17-18 págs. 188-190)
+// e orientação CCW garantida, registrando "the_cube" em g_VirtualScene.
 void BuildCubeAndAddToVirtualScene()
 {
     GLuint vertex_array_object_id;
     glGenVertexArrays(1, &vertex_array_object_id);
     glBindVertexArray(vertex_array_object_id);
 
-    struct CubeFace
-    {
-        float v[4][3];
-        float n[3];
-    };
-
-    const CubeFace faces[6] = {
-        // +Y (Topo)
-        {{{ -1.0f,  1.0f,  1.0f }, {  1.0f,  1.0f,  1.0f }, {  1.0f,  1.0f, -1.0f }, { -1.0f,  1.0f, -1.0f }}, {  0.0f,  1.0f,  0.0f }},
-        // -Y (Base)
-        {{{ -1.0f, -1.0f, -1.0f }, {  1.0f, -1.0f, -1.0f }, {  1.0f, -1.0f,  1.0f }, { -1.0f, -1.0f,  1.0f }}, {  0.0f, -1.0f,  0.0f }},
-        // +Z (Frente)
-        {{{ -1.0f, -1.0f,  1.0f }, {  1.0f, -1.0f,  1.0f }, {  1.0f,  1.0f,  1.0f }, { -1.0f,  1.0f,  1.0f }}, {  0.0f,  0.0f,  1.0f }},
-        // -Z (Trás)
-        {{{  1.0f, -1.0f, -1.0f }, { -1.0f, -1.0f, -1.0f }, { -1.0f,  1.0f, -1.0f }, {  1.0f,  1.0f, -1.0f }}, {  0.0f,  0.0f, -1.0f }},
-        // +X (Direita)
-        {{{  1.0f, -1.0f,  1.0f }, {  1.0f, -1.0f, -1.0f }, {  1.0f,  1.0f, -1.0f }, {  1.0f,  1.0f,  1.0f }}, {  1.0f,  0.0f,  0.0f }},
-        // -X (Esquerda)
-        {{{ -1.0f, -1.0f, -1.0f }, { -1.0f, -1.0f,  1.0f }, { -1.0f,  1.0f,  1.0f }, { -1.0f,  1.0f, -1.0f }}, { -1.0f,  0.0f,  0.0f }}
-    };
-
-    const float uvs[4][2] = {
-        {0.0f, 0.0f},
-        {1.0f, 0.0f},
-        {1.0f, 1.0f},
-        {0.0f, 1.0f}
-    };
-    const int tri_verts[6] = { 0, 1, 2, 0, 2, 3 };
-
     std::vector<GLuint> indices;
     std::vector<float>  model_coefficients;
     std::vector<float>  normal_coefficients;
     std::vector<float>  texture_coefficients;
 
+    auto push_vertex = [&](glm::vec3 p, glm::vec3 n, glm::vec2 uv)
+    {
+        indices.push_back((GLuint)indices.size());
+        model_coefficients.push_back(p.x);
+        model_coefficients.push_back(p.y);
+        model_coefficients.push_back(p.z);
+        model_coefficients.push_back(1.0f);
+
+        normal_coefficients.push_back(n.x);
+        normal_coefficients.push_back(n.y);
+        normal_coefficients.push_back(n.z);
+        normal_coefficients.push_back(0.0f);
+
+        texture_coefficients.push_back(uv.x);
+        texture_coefficients.push_back(uv.y);
+    };
+
+    auto push_oriented_tri = [&](glm::vec3 p0, glm::vec3 p1, glm::vec3 p2,
+                                 glm::vec3 outward_hint,
+                                 glm::vec2 uv0, glm::vec2 uv1, glm::vec2 uv2)
+    {
+        glm::vec3 n = glm::cross(p1 - p0, p2 - p0);
+        if (glm::dot(n, outward_hint) < 0.0f)
+        {
+            std::swap(p1, p2);
+            std::swap(uv1, uv2);
+            n = -n;
+        }
+        float len = glm::length(n);
+        n = (len > 1e-6f) ? (n / len) : glm::normalize(outward_hint);
+        push_vertex(p0, n, uv0);
+        push_vertex(p1, n, uv1);
+        push_vertex(p2, n, uv2);
+    };
+
+    auto push_oriented_quad = [&](glm::vec3 p0, glm::vec3 p1, glm::vec3 p2, glm::vec3 p3,
+                                  glm::vec3 outward_hint,
+                                  glm::vec2 uv0, glm::vec2 uv1, glm::vec2 uv2, glm::vec2 uv3)
+    {
+        push_oriented_tri(p0, p1, p2, outward_hint, uv0, uv1, uv2);
+        push_oriented_tri(p0, p2, p3, outward_hint, uv0, uv2, uv3);
+    };
+
+    const float H = 1.0f;
+    const float b = 0.08f;
+    const float a = H - b; // 0.92f
+    const float u0 = 0.5f - 0.5f * a;
+    const float u1 = 0.5f + 0.5f * a;
+
+    // 1) 6 faces principais planas ([-a, a]^2 na distância H)
+    struct FaceSpec { glm::vec3 n, right, up; };
+    const FaceSpec main_faces[6] = {
+        { { 0,  1,  0}, { 1, 0,  0}, { 0, 0, -1} }, // +Y
+        { { 0, -1,  0}, { 1, 0,  0}, { 0, 0,  1} }, // -Y
+        { { 0,  0,  1}, { 1, 0,  0}, { 0, 1,  0} }, // +Z
+        { { 0,  0, -1}, {-1, 0,  0}, { 0, 1,  0} }, // -Z
+        { { 1,  0,  0}, { 0, 0, -1}, { 0, 1,  0} }, // +X
+        { {-1,  0,  0}, { 0, 0,  1}, { 0, 1,  0} }  // -X
+    };
     for (int f = 0; f < 6; ++f)
     {
-        for (int k = 0; k < 6; ++k)
+        glm::vec3 c = main_faces[f].n * H;
+        glm::vec3 r = main_faces[f].right * a;
+        glm::vec3 u = main_faces[f].up * a;
+        push_oriented_quad(
+            c - r - u, c + r - u, c + r + u, c - r + u,
+            main_faces[f].n,
+            {u0, u0}, {u1, u0}, {u1, u1}, {u0, u1}
+        );
+    }
+
+    // 2) 12 chanfros de aresta (conectando faces adjacentes sem frestas)
+    for (int s1 = -1; s1 <= 1; s1 += 2)
+    {
+        for (int s2 = -1; s2 <= 1; s2 += 2)
         {
-            int vi = tri_verts[k];
-            indices.push_back((GLuint)indices.size());
+            float f1 = (float)s1;
+            float f2 = (float)s2;
 
-            model_coefficients.push_back(faces[f].v[vi][0]);
-            model_coefficients.push_back(faces[f].v[vi][1]);
-            model_coefficients.push_back(faces[f].v[vi][2]);
-            model_coefficients.push_back(1.0f);
+            // Arestas paralelas a X
+            push_oriented_quad(
+                {-a, f1 * H, f2 * a}, { a, f1 * H, f2 * a},
+                { a, f1 * a, f2 * H}, {-a, f1 * a, f2 * H},
+                {0.0f, f1, f2},
+                {u0, 0.0f}, {u1, 0.0f}, {u1, u0}, {u0, u0}
+            );
 
-            normal_coefficients.push_back(faces[f].n[0]);
-            normal_coefficients.push_back(faces[f].n[1]);
-            normal_coefficients.push_back(faces[f].n[2]);
-            normal_coefficients.push_back(0.0f);
+            // Arestas paralelas a Y
+            push_oriented_quad(
+                {f1 * H, -a, f2 * a}, {f1 * H,  a, f2 * a},
+                {f1 * a,  a, f2 * H}, {f1 * a, -a, f2 * H},
+                {f1, 0.0f, f2},
+                {0.0f, u0}, {0.0f, u1}, {u0, u1}, {u0, u0}
+            );
 
-            texture_coefficients.push_back(uvs[vi][0]);
-            texture_coefficients.push_back(uvs[vi][1]);
+            // Arestas paralelas a Z
+            push_oriented_quad(
+                {f1 * H, f2 * a, -a}, {f1 * H, f2 * a,  a},
+                {f1 * a, f2 * H,  a}, {f1 * a, f2 * H, -a},
+                {f1, f2, 0.0f},
+                {u0, 0.0f}, {u1, 0.0f}, {u1, u0}, {u0, u0}
+            );
+        }
+    }
+
+    // 3) 8 chanfros de canto triangulares
+    for (int sx = -1; sx <= 1; sx += 2)
+    {
+        for (int sy = -1; sy <= 1; sy += 2)
+        {
+            for (int sz = -1; sz <= 1; sz += 2)
+            {
+                float fx = (float)sx, fy = (float)sy, fz = (float)sz;
+                push_oriented_tri(
+                    {fx * H, fy * a, fz * a},
+                    {fx * a, fy * H, fz * a},
+                    {fx * a, fy * a, fz * H},
+                    {fx, fy, fz},
+                    {0.0f, 0.0f}, {u0, 0.0f}, {0.0f, u0}
+                );
+            }
         }
     }
 
@@ -1180,6 +1654,128 @@ void BuildCubeAndAddToVirtualScene()
     GLuint indices_id;
     glGenBuffers(1, &indices_id);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_id);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(GLuint), indices.data(), GL_STATIC_DRAW);
+
+    glBindVertexArray(0);
+}
+
+// Constrói o portal/placa rotativa "the_exit" (moldura + cristal duplo central)
+// com normais externas planas e orientação CCW garantida.
+void BuildExitMeshAndAddToVirtualScene()
+{
+    GLuint vertex_array_object_id;
+    glGenVertexArrays(1, &vertex_array_object_id);
+    glBindVertexArray(vertex_array_object_id);
+
+    std::vector<GLuint> indices;
+    std::vector<float>  model_coefficients;
+    std::vector<float>  normal_coefficients;
+    std::vector<float>  texture_coefficients;
+
+    auto push_v = [&](glm::vec3 p, glm::vec3 n, glm::vec2 uv)
+    {
+        indices.push_back((GLuint)indices.size());
+        model_coefficients.push_back(p.x);
+        model_coefficients.push_back(p.y);
+        model_coefficients.push_back(p.z);
+        model_coefficients.push_back(1.0f);
+        normal_coefficients.push_back(n.x);
+        normal_coefficients.push_back(n.y);
+        normal_coefficients.push_back(n.z);
+        normal_coefficients.push_back(0.0f);
+        texture_coefficients.push_back(uv.x);
+        texture_coefficients.push_back(uv.y);
+    };
+
+    auto push_tri = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 hint)
+    {
+        glm::vec3 n = glm::cross(b - a, c - a);
+        if (glm::dot(n, hint) < 0.0f)
+        {
+            std::swap(b, c);
+            n = -n;
+        }
+        float len = glm::length(n);
+        n = (len > 1e-6f) ? (n / len) : glm::normalize(hint);
+        push_v(a, n, {0.0f, 0.0f});
+        push_v(b, n, {1.0f, 0.0f});
+        push_v(c, n, {0.5f, 1.0f});
+    };
+
+    auto push_box = [&](glm::vec3 bmin, glm::vec3 bmax)
+    {
+        struct BoxFace { glm::vec3 v[4]; glm::vec3 n; };
+        BoxFace faces[6] = {
+            {{{bmin.x, bmax.y, bmax.z}, {bmax.x, bmax.y, bmax.z}, {bmax.x, bmax.y, bmin.z}, {bmin.x, bmax.y, bmin.z}}, { 0,  1,  0}},
+            {{{bmin.x, bmin.y, bmin.z}, {bmax.x, bmin.y, bmin.z}, {bmax.x, bmin.y, bmax.z}, {bmin.x, bmin.y, bmax.z}}, { 0, -1,  0}},
+            {{{bmin.x, bmin.y, bmax.z}, {bmax.x, bmin.y, bmax.z}, {bmax.x, bmax.y, bmax.z}, {bmin.x, bmax.y, bmax.z}}, { 0,  0,  1}},
+            {{{bmax.x, bmin.y, bmin.z}, {bmin.x, bmin.y, bmin.z}, {bmin.x, bmax.y, bmin.z}, {bmax.x, bmax.y, bmin.z}}, { 0,  0, -1}},
+            {{{bmax.x, bmin.y, bmax.z}, {bmax.x, bmin.y, bmin.z}, {bmax.x, bmax.y, bmin.z}, {bmax.x, bmax.y, bmax.z}}, { 1,  0,  0}},
+            {{{bmin.x, bmin.y, bmin.z}, {bmin.x, bmin.y, bmax.z}, {bmin.x, bmax.y, bmax.z}, {bmin.x, bmax.y, bmin.z}}, {-1,  0,  0}}
+        };
+        for (int f = 0; f < 6; ++f)
+        {
+            push_tri(faces[f].v[0], faces[f].v[1], faces[f].v[2], faces[f].n);
+            push_tri(faces[f].v[0], faces[f].v[2], faces[f].v[3], faces[f].n);
+        }
+    };
+
+    // Moldura externa da placa Exit
+    push_box({-0.46f,  0.36f, -0.06f}, { 0.46f,  0.46f,  0.06f});
+    push_box({-0.46f, -0.46f, -0.06f}, { 0.46f, -0.36f,  0.06f});
+    push_box({-0.46f, -0.36f, -0.06f}, {-0.36f,  0.36f,  0.06f});
+    push_box({ 0.36f, -0.36f, -0.06f}, { 0.46f,  0.36f,  0.06f});
+
+    // Cristal octaedro central (2 pirâmides opostas)
+    const glm::vec3 ring[4] = {
+        {-0.22f, 0.0f,  0.22f},
+        { 0.22f, 0.0f,  0.22f},
+        { 0.22f, 0.0f, -0.22f},
+        {-0.22f, 0.0f, -0.22f}
+    };
+    const glm::vec3 top_apex(0.0f,  0.30f, 0.0f);
+    const glm::vec3 bot_apex(0.0f, -0.30f, 0.0f);
+    for (int i = 0; i < 4; ++i)
+    {
+        glm::vec3 a = ring[i];
+        glm::vec3 b = ring[(i + 1) % 4];
+        glm::vec3 side_mid = (a + b) * 0.5f;
+        push_tri(a, b, top_apex, side_mid + glm::vec3(0.0f,  0.2f, 0.0f));
+        push_tri(b, a, bot_apex, side_mid + glm::vec3(0.0f, -0.2f, 0.0f));
+    }
+
+    SceneObject exit_obj;
+    exit_obj.name                   = "the_exit";
+    exit_obj.first_index            = 0;
+    exit_obj.num_indices            = indices.size();
+    exit_obj.rendering_mode         = GL_TRIANGLES;
+    exit_obj.vertex_array_object_id = vertex_array_object_id;
+    exit_obj.bbox_min               = glm::vec3(-0.46f, -0.46f, -0.22f);
+    exit_obj.bbox_max               = glm::vec3( 0.46f,  0.46f,  0.22f);
+    g_VirtualScene["the_exit"]      = exit_obj;
+
+    GLuint VBO_pos, VBO_nrm, VBO_uv, EBO_idx;
+    glGenBuffers(1, &VBO_pos);
+    glBindBuffer(GL_ARRAY_BUFFER, VBO_pos);
+    glBufferData(GL_ARRAY_BUFFER, model_coefficients.size() * sizeof(float), model_coefficients.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, 0);
+    glEnableVertexAttribArray(0);
+
+    glGenBuffers(1, &VBO_nrm);
+    glBindBuffer(GL_ARRAY_BUFFER, VBO_nrm);
+    glBufferData(GL_ARRAY_BUFFER, normal_coefficients.size() * sizeof(float), normal_coefficients.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 0, 0);
+    glEnableVertexAttribArray(1);
+
+    glGenBuffers(1, &VBO_uv);
+    glBindBuffer(GL_ARRAY_BUFFER, VBO_uv);
+    glBufferData(GL_ARRAY_BUFFER, texture_coefficients.size() * sizeof(float), texture_coefficients.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 0, 0);
+    glEnableVertexAttribArray(2);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    glGenBuffers(1, &EBO_idx);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, EBO_idx);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(GLuint), indices.data(), GL_STATIC_DRAW);
 
     glBindVertexArray(0);
@@ -1573,10 +2169,14 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mod)
         g_CameraMode = (CameraMode)(((int)g_CameraMode + 1) % 3);
     }
 
-    // Reinicia a posição da bola na plataforma inicial
+    // Reinicia a posição da bola, o estado da partida e as animações da HUD
     if (key == GLFW_KEY_BACKSPACE && action == GLFW_PRESS)
     {
         ResetBallState(g_Ball);
+        InitLevelItems(g_Game, true);
+        Hud_ResetAnimations(g_Hud);
+        g_FlashLights.clear();
+        g_BallGlowTimer = 0.0f;
     }
 
     // Se o usuário apertar a tecla P, utilizamos projeção perspectiva.
@@ -1591,16 +2191,30 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mod)
         g_UsePerspectiveProjection = false;
     }
 
-    // Se o usuário apertar a tecla H, fazemos um "toggle" do texto informativo mostrado na tela.
+    // Tecla H: alterna o painel compacto de ajuda de controles na HUD de jogador.
     if (key == GLFW_KEY_H && action == GLFW_PRESS)
     {
-        g_ShowInfoText = !g_ShowInfoText;
+        g_ShowControlsHelp = !g_ShowControlsHelp;
     }
 
-    // Se o usuário apertar a tecla R, recarregamos os shaders dos arquivos "shader_fragment.glsl" e "shader_vertex.glsl".
+    // Tecla F2: alterna a exibição da HUD de jogador (estilo Kula World).
+    if (key == GLFW_KEY_F2 && action == GLFW_PRESS)
+    {
+        g_ShowHud = !g_ShowHud;
+    }
+
+    // Tecla F3: alterna o overlay técnico de depuração (FPS, Projeção, Euler, telemetria da bola).
+    if (key == GLFW_KEY_F3 && action == GLFW_PRESS)
+    {
+        g_ShowDebugOverlay = !g_ShowDebugOverlay;
+        g_ShowInfoText = g_ShowDebugOverlay;
+    }
+
+    // Se o usuário apertar a tecla R, recarregamos os shaders da cena, Skybox, Shadow Map e HUD.
     if (key == GLFW_KEY_R && action == GLFW_PRESS)
     {
         LoadShadersFromFiles();
+        Hud_ReloadShaders();
         fprintf(stdout,"Shaders recarregados!\n");
         fflush(stdout);
     }
@@ -1675,76 +2289,87 @@ void TextRendering_ShowModelViewProjection(
 }
 
 // Escrevemos na tela os ângulos de Euler definidos nas variáveis globais
-// g_AngleX, g_AngleY, e g_AngleZ.
-void TextRendering_ShowEulerAngles(GLFWwindow* window)
+// g_AngleX, g_AngleY, e g_AngleZ (overlay de depuração F3, canto superior direito).
+void TextRendering_ShowEulerAngles(GLFWwindow* /*window*/)
 {
-    if ( !g_ShowInfoText )
+    if ( !g_ShowDebugOverlay )
         return;
 
-    float pad = TextRendering_LineHeight(window);
+    const float virt_h = 720.0f;
+    const float virt_w = virt_h * std::max(0.25f, g_ScreenRatio);
 
     char buffer[80];
-    snprintf(buffer, 80, "Euler Angles rotation matrix = Z(%.2f)*Y(%.2f)*X(%.2f)\n", g_AngleZ, g_AngleY, g_AngleX);
-
-    TextRendering_PrintString(window, buffer, -1.0f+pad/10, -1.0f+2*pad/10, 1.0f);
+    snprintf(buffer, sizeof(buffer), "Euler Z(%.2f) Y(%.2f) X(%.2f)", g_AngleZ, g_AngleY, g_AngleX);
+    TextRendering_PrintStringOrtho(buffer, virt_w - 16.0f, virt_h - 74.0f, virt_w, virt_h,
+                                   0.74f, glm::vec4(0.92f, 0.96f, 1.0f, 1.0f), TEXT_ALIGN_RIGHT, true);
 }
 
-// Exibe informações de estado da bola (velocidade, gravidade, salto Bézier, squish) e atalhos
-void TextRendering_ShowBallHUD(GLFWwindow* window)
+// Exibe telemetria técnica da bola e da partida no overlay de depuração (F3),
+// alinhada no espaço virtual 720p no canto superior esquerdo para nunca sobrepor a HUD.
+void TextRendering_ShowBallHUD(GLFWwindow* /*window*/)
 {
-    if ( !g_ShowInfoText )
+    if ( !g_ShowDebugOverlay )
         return;
 
-    float pad = TextRendering_LineHeight(window);
+    const float virt_h = 720.0f;
+    const float virt_w = virt_h * std::max(0.25f, g_ScreenRatio);
+    const glm::vec4 debug_col(0.94f, 0.98f, 1.0f, 1.0f);
 
     const char* cam_names[3] = {
-        "3a Pessoa (Kula World)",
+        "3a Pessoa",
         "1a Pessoa",
-        "Orbital Livre (Mouse)"
+        "Orbital"
     };
 
+    glm::vec4 grav = -g_Ball.up;
     char line1[128];
     snprintf(
         line1, sizeof(line1),
-        "Controles: [W/UP] Avancar | [S/DOWN] Recuar | [A/D] Girar 90 deg | [SPACE] Saltar (Bezier) | [Q/E] Orbitar 4 dir | [C] Cam: %s | [BACKSPACE] Reset",
-        cam_names[(int)g_CameraMode]
+        "[DEBUG] Bloco:(%d,%d,%d) Grav:(%.0f,%.0f,%.0f)",
+        g_Ball.current_block.x, g_Ball.current_block.y, g_Ball.current_block.z,
+        grav.x, grav.y, grav.z
     );
 
     char line2[128];
     snprintf(
         line2, sizeof(line2),
-        "Bloco:(%d,%d,%d) | Vel:%.2f m/s | Gravidade:(%+.0f,%+.0f,%+.0f) | Elev.Bezier:%.2f | Squish:(%.2f, %.2f)",
-        g_Ball.current_block.x, g_Ball.current_block.y, g_Ball.current_block.z,
+        "Vel:%.2f Bezier:%.2f Sq:(%.2f,%.2f)",
         g_Ball.speed,
-        -g_Ball.up.x, -g_Ball.up.y, -g_Ball.up.z,
         g_Ball.jump_elevation,
         g_Ball.squish_normal_scale, g_Ball.squish_tangent_scale
     );
 
-    TextRendering_PrintString(window, line1, -1.0f + pad / 10.0f, -1.0f + 1.4f * pad, 0.85f);
-    TextRendering_PrintString(window, line2, -1.0f + pad / 10.0f, -1.0f + 0.3f * pad, 0.85f);
+    char line3[128];
+    snprintf(
+        line3, sizeof(line3),
+        "Cam:%s | Saida:%s",
+        cam_names[(int)g_CameraMode],
+        AreAllKeysCollected(g_Game) ? "ABERTA" : "TRANCADA"
+    );
+
+    TextRendering_PrintStringOrtho(line1, 18.0f, virt_h - 56.0f, virt_w, virt_h, 0.74f, debug_col, TEXT_ALIGN_LEFT, true);
+    TextRendering_PrintStringOrtho(line2, 18.0f, virt_h - 76.0f, virt_w, virt_h, 0.74f, debug_col, TEXT_ALIGN_LEFT, true);
+    TextRendering_PrintStringOrtho(line3, 18.0f, virt_h - 96.0f, virt_w, virt_h, 0.74f, debug_col, TEXT_ALIGN_LEFT, true);
 }
 
-// Escrevemos na tela qual matriz de projeção está sendo utilizada.
-void TextRendering_ShowProjection(GLFWwindow* window)
+// Escrevemos na tela qual matriz de projeção está sendo utilizada (overlay F3).
+void TextRendering_ShowProjection(GLFWwindow* /*window*/)
 {
-    if ( !g_ShowInfoText )
+    if ( !g_ShowDebugOverlay )
         return;
 
-    float lineheight = TextRendering_LineHeight(window);
-    float charwidth = TextRendering_CharWidth(window);
+    const float virt_h = 720.0f;
+    const float virt_w = virt_h * std::max(0.25f, g_ScreenRatio);
+    const char* proj_str = g_UsePerspectiveProjection ? "Perspective" : "Orthographic";
 
-    if ( g_UsePerspectiveProjection )
-        TextRendering_PrintString(window, "Perspective", 1.0f-13*charwidth, -1.0f+2*lineheight/10, 1.0f);
-    else
-        TextRendering_PrintString(window, "Orthographic", 1.0f-13*charwidth, -1.0f+2*lineheight/10, 1.0f);
+    TextRendering_PrintStringOrtho(proj_str, virt_w - 16.0f, virt_h - 52.0f, virt_w, virt_h,
+                                   0.78f, glm::vec4(0.92f, 0.96f, 1.0f, 1.0f), TEXT_ALIGN_RIGHT, true);
 }
 
-// Escrevemos na tela o número de quadros renderizados por segundo (frames per
-// second).
-void TextRendering_ShowFramesPerSecond(GLFWwindow* window)
+// Escrevemos na tela o número de quadros renderizados por segundo (overlay F3).
+void TextRendering_ShowFramesPerSecond(GLFWwindow* /*window*/)
 {
-    if ( !g_ShowInfoText )
+    if ( !g_ShowDebugOverlay )
         return;
 
     // Variáveis estáticas (static) mantém seus valores entre chamadas
@@ -1752,7 +2377,6 @@ void TextRendering_ShowFramesPerSecond(GLFWwindow* window)
     static float old_seconds = (float)glfwGetTime();
     static int   ellapsed_frames = 0;
     static char  buffer[20] = "?? fps";
-    static int   numchars = 7;
 
     ellapsed_frames += 1;
 
@@ -1764,16 +2388,17 @@ void TextRendering_ShowFramesPerSecond(GLFWwindow* window)
 
     if ( ellapsed_seconds > 1.0f )
     {
-        numchars = snprintf(buffer, 20, "%.2f fps", ellapsed_frames / ellapsed_seconds);
-    
+        snprintf(buffer, sizeof(buffer), "%.2f fps", ellapsed_frames / ellapsed_seconds);
+
         old_seconds = seconds;
         ellapsed_frames = 0;
     }
 
-    float lineheight = TextRendering_LineHeight(window);
-    float charwidth = TextRendering_CharWidth(window);
+    const float virt_h = 720.0f;
+    const float virt_w = virt_h * std::max(0.25f, g_ScreenRatio);
 
-    TextRendering_PrintString(window, buffer, 1.0f-(numchars + 1)*charwidth, 1.0f-lineheight, 1.0f);
+    TextRendering_PrintStringOrtho(buffer, virt_w - 16.0f, virt_h - 30.0f, virt_w, virt_h,
+                                   0.84f, glm::vec4(0.82f, 1.0f, 0.86f, 1.0f), TEXT_ALIGN_RIGHT, true);
 }
 
 // Função para debugging: imprime no terminal todas informações de um modelo
