@@ -119,7 +119,7 @@ void BuildTrianglesAndAddToVirtualScene(ObjModel*); // Constrói representação
 void BuildCubeAndAddToVirtualScene(); // Constrói malha de cubo unitário [-1,1]^3 para os blocos das plataformas
 void ComputeNormals(ObjModel* model); // Computa normais de um ObjModel, caso não existam.
 void LoadShadersFromFiles(); // Carrega os shaders de vértice e fragmento, criando um programa de GPU
-void LoadTextureImage(const char* filename); // Função que carrega imagens de textura
+void LoadTextureImage(const char* filename, bool is_srgb = true); // Função que carrega imagens de textura
 void DrawVirtualObject(const char* object_name); // Desenha um objeto armazenado em g_VirtualScene
 GLuint LoadShader_Vertex(const char* filename);   // Carrega um vertex shader
 GLuint LoadShader_Fragment(const char* filename); // Carrega um fragment shader
@@ -314,20 +314,20 @@ int main(int argc, char* argv[])
     //
     LoadShadersFromFiles();
 
-    // Carregamos duas imagens para serem utilizadas como textura
-    LoadTextureImage("../../data/texture/red_brick_diff_1k.jpg");      // TextureImage0
-    LoadTextureImage("../../data/texture/rocky_terrain_02_diff_1k.jpg"); // TextureImage1
-    LoadTextureImage("../../data/texture/coin_diff_1k.png"); // TextureImage2
-    LoadTextureImage("../../data/texture/key_diff_1k.png"); // TextureImage3
-    LoadTextureImage("../../data/texture/RoadLines021A_1K-PNG_NormalGL.png"); // TextureImage4
-    LoadTextureImage("../../data/texture/RoadLines021A_1K-PNG_Roughness.png"); // TextureImage5
-    LoadTextureImage("../../data/texture/RoadLines021A.png"); // TextureImage6
-    LoadTextureImage("../../data/texture/banana_diff_1k.png"); // TextureImage7
-    LoadTextureImage("../../data/texture/Metal055A_1K-JPG_Roughness.jpg"); // TextureImage8
-    LoadTextureImage("../../data/texture/spikes_diff_1k.jpeg"); // TextureImage9
-    LoadTextureImage("../../data/texture/Ground097_1K-PNG_Color.png"); // TextureImage10
-    LoadTextureImage("../../data/texture/Ground097_1K-PNG_NormalGL.png"); // TextureImage11
-    LoadTextureImage("../../data/texture/Ground097_1K-PNG_Roughness.png"); // TextureImage12
+    // Carregamos as texturas (sRGB para albedo/difusa; linear para normal/roughness)
+    LoadTextureImage("../../data/texture/red_brick_diff_1k.jpg", true);             // TextureImage0
+    LoadTextureImage("../../data/texture/rocky_terrain_02_diff_1k.jpg", true);      // TextureImage1
+    LoadTextureImage("../../data/texture/coin_diff_1k.png", true);                  // TextureImage2
+    LoadTextureImage("../../data/texture/key_diff_1k.png", true);                   // TextureImage3
+    LoadTextureImage("../../data/texture/RoadLines021A_1K-PNG_NormalGL.png", false);  // TextureImage4
+    LoadTextureImage("../../data/texture/RoadLines021A_1K-PNG_Roughness.png", false); // TextureImage5
+    LoadTextureImage("../../data/texture/RoadLines021A.png", true);                 // TextureImage6
+    LoadTextureImage("../../data/texture/banana_diff_1k.png", true);                // TextureImage7
+    LoadTextureImage("../../data/texture/Metal055A_1K-JPG_Roughness.jpg", false);   // TextureImage8
+    LoadTextureImage("../../data/texture/spikes_diff_1k.jpeg", true);               // TextureImage9
+    LoadTextureImage("../../data/texture/Ground097_1K-PNG_Color.png", true);        // TextureImage10
+    LoadTextureImage("../../data/texture/Ground097_1K-PNG_NormalGL.png", false);    // TextureImage11
+    LoadTextureImage("../../data/texture/Ground097_1K-PNG_Roughness.png", false);   // TextureImage12
 
     // Construímos a representação de objetos geométricos através de malhas de triângulos
     ObjModel spheremodel("../../data/obj/sphere.obj");
@@ -646,7 +646,7 @@ void DisplaySampleObjects(glm::mat4 &model){
 
 
 // Função que carrega uma imagem para ser utilizada como textura
-void LoadTextureImage(const char* filename)
+void LoadTextureImage(const char* filename, bool is_srgb)
 {
     printf("Carregando imagem \"%s\"... ", filename);
 
@@ -688,7 +688,8 @@ void LoadTextureImage(const char* filename)
     GLuint textureunit = g_NumLoadedTextures;
     glActiveTexture(GL_TEXTURE0 + textureunit);
     glBindTexture(GL_TEXTURE_2D, texture_id);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, data);
+    GLint internal_format = is_srgb ? GL_SRGB8 : GL_RGB8;
+    glTexImage2D(GL_TEXTURE_2D, 0, internal_format, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, data);
     glGenerateMipmap(GL_TEXTURE_2D);
     glBindSampler(textureunit, sampler_id);
 
