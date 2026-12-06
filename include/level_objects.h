@@ -102,8 +102,13 @@ inline glm::vec4 GetLevelItemFaceOrigin(const LevelItem &item, float bob_offset 
 
 // Centro geométrico da hitbox do item no sistema global (w = 1.0f)
 inline glm::vec4 GetLevelItemCollisionCenter(const LevelItem &item) {
-  return BlockCenterWorld(item.block) +
-         (BLOCK_HALF + item.collision_height) * item.surface_normal;
+  glm::vec4 center = BlockCenterWorld(item.block) +
+                     (BLOCK_HALF + item.collision_height) *
+                         item.surface_normal;
+  if (item.type == OBJ_EXIT) {
+    center.y += 0.60f;
+  }
+  return center;
 }
 
 inline bool AreAllKeysCollected(const GameState &game) {
@@ -227,18 +232,18 @@ inline void InitLevelItems(GameState &game, bool preserve_best = true) {
   add_spike(0, 0, -4, glm::vec4(0.0f, 1.0f, 0.0f, 0.0f));
   add_spike(1, 0, -5, glm::vec4(0.0f, 1.0f, 0.0f, 0.0f));
 
-  // Saída (Exit) rotativa na ilha final após o salto
+  // Saída na face esquerda do primeiro bloco à frente da posição inicial
   {
     LevelItem exit_gate;
-    exit_gate.block = {1, 0, -9};
-    exit_gate.surface_normal = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+    exit_gate.block = {0, 0, -1};
+    exit_gate.surface_normal = glm::vec4(-1.0f, 0.0f, 0.0f, 0.0f);
     exit_gate.type = OBJ_EXIT;
     exit_gate.collected = false;
     exit_gate.slot_index = -1;
     exit_gate.collision_radius = 0.55f;
-    exit_gate.collision_height = 0.55f;
+    exit_gate.collision_height = 0.04f;
     exit_gate.aabb_half = glm::vec3(0.50f, 0.50f, 0.50f);
-    exit_gate.scale = 1.0f;
+    exit_gate.scale = 1.60f;
     exit_gate.points = 1000;
     game.items.push_back(exit_gate);
   }
@@ -286,9 +291,10 @@ inline glm::mat4 GetLevelItemModelMatrix(const LevelItem &item, float current_ti
 
   if (item.type == OBJ_EXIT) {
     glm::vec4 center = GetLevelItemCollisionCenter(item) + bob * item.surface_normal;
-    return Matrix_Translate(center.x, center.y, center.z) * align *
-           Matrix_Rotate_Y(spin) *
-           Matrix_Scale(item.scale, item.scale, item.scale);
+    return Matrix_Translate(center.x, center.y, center.z) *
+           Matrix_Rotate_Y(1.57079633f + spin) *
+           Matrix_Scale(item.scale, item.scale, item.scale) *
+           Matrix_Translate(-0.521741f, -0.424333f, 0.025635f);
   }
 
   // coin.obj e key.obj já têm base levemente elevada acima de y = 0
