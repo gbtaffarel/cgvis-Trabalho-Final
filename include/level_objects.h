@@ -106,7 +106,7 @@ inline glm::vec4 GetLevelItemCollisionCenter(const LevelItem &item) {
                      (BLOCK_HALF + item.collision_height) *
                          item.surface_normal;
   if (item.type == OBJ_EXIT) {
-    center.y += 0.60f;
+    center.y += 0.00f;
   }
   return center;
 }
@@ -291,10 +291,10 @@ inline glm::mat4 GetLevelItemModelMatrix(const LevelItem &item, float current_ti
 
   if (item.type == OBJ_EXIT) {
     glm::vec4 center = GetLevelItemCollisionCenter(item) + bob * item.surface_normal;
-    return Matrix_Translate(center.x, center.y, center.z) *
-           Matrix_Rotate_Y(1.57079633f + spin) *
+    return Matrix_Translate(center.x, center.y, center.z) * align *
+           Matrix_Rotate_Y(spin) *
            Matrix_Scale(item.scale, item.scale, item.scale) *
-           Matrix_Translate(-0.521741f, -0.424333f, 0.025635f);
+           Matrix_Translate(-0.0, 0.0, 0.0);
   }
 
   // coin.obj e key.obj já têm base levemente elevada acima de y = 0
