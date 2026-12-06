@@ -120,7 +120,6 @@ void PopMatrix(glm::mat4& M);
 // logo após a definição de main() neste arquivo.
 void BuildTrianglesAndAddToVirtualScene(ObjModel*); // Constrói representação de um ObjModel como malha de triângulos para renderização
 void BuildCubeAndAddToVirtualScene(); // Constrói malha de cubo unitário [-1,1]^3 para os blocos das plataformas
-void BuildExitMeshAndAddToVirtualScene(); // Constrói malha do portal/placa "Exit" rotativa
 void InitSkybox(); // Carrega o Cube Map do Skybox (Aula 21) e cria o VAO cúbico
 void LoadSkyboxShaders(); // Carrega os shaders dedicados do Skybox
 void DrawSkybox(const glm::mat4& view); // Desenha o Skybox no infinito após a cena opaca
@@ -178,6 +177,9 @@ struct SceneObject
 // objetos dentro da variável g_VirtualScene, e veja na função main() como
 // estes são acessados.
 std::map<std::string, SceneObject> g_VirtualScene;
+const char* g_ExitModelParts[] = {"the_exit", "X", "I", "I.001"};
+const size_t g_ExitModelPartCount =
+    sizeof(g_ExitModelParts) / sizeof(g_ExitModelParts[0]);
 
 // Pilha que guardará as matrizes de modelagem.
 std::stack<glm::mat4>  g_MatrixStack;
@@ -384,14 +386,18 @@ int main(int argc, char* argv[])
     ComputeNormals(&planemodel);
     BuildTrianglesAndAddToVirtualScene(&planemodel);
 
-    // Construímos a malha cúbica chanfrada "the_cube" e o portal rotativo "the_exit"
+    // Construímos a malha cúbica chanfrada "the_cube"
     BuildCubeAndAddToVirtualScene();
-    BuildExitMeshAndAddToVirtualScene();
 
     // Inicializamos os blocos do nível, itens interativos e estado inicial da bola
     InitLevelBlocks();
     InitLevelItems(g_Game, false);
     ResetBallState(g_Ball);
+
+    ObjModel exitmodel("../../data/obj/exit.obj");
+    ComputeNormals(&exitmodel);
+    BuildTrianglesAndAddToVirtualScene(&exitmodel);
+
     ObjModel coinmodel("../../data/obj/coin.obj");
     ComputeNormals(&coinmodel);
     BuildTrianglesAndAddToVirtualScene(&coinmodel);
@@ -713,7 +719,8 @@ int main(int argc, char* argv[])
             else if (item.type == OBJ_EXIT)
             {
                 glUniform1i(g_object_id_uniform, exit_unlocked ? EXIT_UNLOCKED : EXIT_LOCKED);
-                DrawVirtualObject("the_exit");
+                for (size_t i = 0; i < g_ExitModelPartCount; ++i)
+                    DrawVirtualObject(g_ExitModelParts[i]);
             }
         }
 
@@ -1180,7 +1187,10 @@ void RenderShadowPass(GLFWwindow* window, float current_time, const glm::mat4& l
         else if (item.type == OBJ_SPIKE)
             draw_geometry_only("the_spikes");
         else if (item.type == OBJ_EXIT)
-            draw_geometry_only("the_exit");
+        {
+            for (size_t i = 0; i < g_ExitModelPartCount; ++i)
+                draw_geometry_only(g_ExitModelParts[i]);
+        }
     }
 
     glUseProgram(0);
