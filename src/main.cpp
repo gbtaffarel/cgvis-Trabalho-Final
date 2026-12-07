@@ -267,10 +267,15 @@ enum VictoryCameraPhase
 const float VICTORY_CAMERA_DISTANCE = 15.0f;
 const float VICTORY_CAMERA_ZOOM_DURATION = 2.0f;
 const float VICTORY_CAMERA_ORBIT_DURATION = 1.4f;
+const float VICTORY_CAMERA_ZOOM_BOUNCE_DURATION = 0.4f;
+const float VICTORY_CAMERA_ZOOM_LEVELS[5] = {15.0f, 12.5f, 15.0f, 12.5f, 15.0f};
 const float VICTORY_CAMERA_ORBIT_ANGLE = -3.14159265f / 2.0f;
 VictoryCameraPhase g_VictoryCameraPhase = VICTORY_CAMERA_INACTIVE;
 float g_VictoryCameraPhaseElapsed = 0.0f;
 int g_VictoryCameraOrbitIndex = 0;
+float g_VictoryCameraZoomBounceElapsed = 0.0f;
+int g_VictoryCameraZoomBounceIndex = 0;
+float g_VictoryCameraZoomDistance = VICTORY_CAMERA_DISTANCE;
 glm::vec3 g_VictoryBallCenter(0.0f);
 glm::vec3 g_VictoryForward(0.0f, 0.0f, -1.0f);
 glm::vec3 g_VictoryUp(0.0f, 1.0f, 0.0f);
@@ -294,6 +299,9 @@ void StartVictoryCamera()
     g_VictoryCameraPhase = VICTORY_CAMERA_ZOOM_OUT;
     g_VictoryCameraPhaseElapsed = 0.0f;
     g_VictoryCameraOrbitIndex = 0;
+    g_VictoryCameraZoomBounceElapsed = 0.0f;
+    g_VictoryCameraZoomBounceIndex = 0;
+    g_VictoryCameraZoomDistance = VICTORY_CAMERA_DISTANCE;
     g_VictoryBallCenter = glm::vec3(g_Ball.position_world);
 
     g_VictoryForward = glm::normalize(glm::vec3(g_Ball.forward));
@@ -365,6 +373,22 @@ void ApplyVictoryCamera(
     if (g_VictoryCameraPhase == VICTORY_CAMERA_ORBIT)
     {
         g_VictoryCameraPhaseElapsed += dt;
+        g_VictoryCameraZoomBounceElapsed += dt;
+        float zoom_t = std::min(
+            1.0f,
+            g_VictoryCameraZoomBounceElapsed / VICTORY_CAMERA_ZOOM_BOUNCE_DURATION);
+        float eased_zoom_t = zoom_t * zoom_t * (3.0f - 2.0f * zoom_t);
+        g_VictoryCameraZoomDistance = glm::mix(
+            VICTORY_CAMERA_ZOOM_LEVELS[g_VictoryCameraZoomBounceIndex],
+            VICTORY_CAMERA_ZOOM_LEVELS[g_VictoryCameraZoomBounceIndex + 1],
+            eased_zoom_t);
+        if (zoom_t >= 1.0f)
+        {
+            g_VictoryCameraZoomBounceIndex =
+                (g_VictoryCameraZoomBounceIndex + 1) % 4;
+            g_VictoryCameraZoomBounceElapsed = 0.0f;
+        }
+
         float t = std::min(
             1.0f,
             g_VictoryCameraPhaseElapsed / VICTORY_CAMERA_ORBIT_DURATION);
@@ -380,8 +404,10 @@ void ApplyVictoryCamera(
         glm::mat4 rotation = Matrix_Rotate(
             VICTORY_CAMERA_ORBIT_ANGLE * eased_t,
             glm::vec4(axis, 0.0f));
-        glm::vec3 offset = glm::vec3(
+        glm::vec3 rotated_offset = glm::vec3(
             rotation * glm::vec4(g_VictoryOrbitStartOffset, 0.0f));
+        glm::vec3 offset =
+            glm::normalize(rotated_offset) * g_VictoryCameraZoomDistance;
         glm::vec3 up = glm::vec3(
             rotation * glm::vec4(g_VictoryOrbitStartUp, 0.0f));
         glm::vec3 position = g_VictoryBallCenter + offset;
@@ -389,7 +415,7 @@ void ApplyVictoryCamera(
         camera_position = glm::vec4(position, 1.0f);
         camera_view_vector = glm::vec4(g_VictoryBallCenter - position, 0.0f);
         camera_up_vector = glm::vec4(glm::normalize(up), 0.0f);
-        camera_zoom_distance = VICTORY_CAMERA_DISTANCE;
+        camera_zoom_distance = g_VictoryCameraZoomDistance;
 
         if (t >= 1.0f)
         {
@@ -400,11 +426,14 @@ void ApplyVictoryCamera(
             if (g_VictoryCameraOrbitIndex == 6)
             {
                 g_VictoryCameraOrbitIndex = 0;
-                g_VictoryOrbitStartOffset = VICTORY_CAMERA_DISTANCE * g_VictoryUp;
+                glm::vec3 orbit_overhead_position =
+                    g_VictoryBallCenter + g_VictoryCameraZoomDistance * g_VictoryUp;
+                g_VictoryOrbitStartOffset =
+                    g_VictoryCameraZoomDistance * g_VictoryUp;
                 g_VictoryOrbitStartUp = g_VictoryForward;
-                camera_position = glm::vec4(overhead_position, 1.0f);
+                camera_position = glm::vec4(orbit_overhead_position, 1.0f);
                 camera_view_vector = glm::vec4(
-                    g_VictoryBallCenter - overhead_position, 0.0f);
+                    g_VictoryBallCenter - orbit_overhead_position, 0.0f);
                 camera_up_vector = glm::vec4(g_VictoryForward, 0.0f);
             }
         }
