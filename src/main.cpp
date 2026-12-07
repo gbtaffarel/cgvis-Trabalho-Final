@@ -264,7 +264,7 @@ enum VictoryCameraPhase
     VICTORY_CAMERA_ORBIT
 };
 
-const float VICTORY_CAMERA_DISTANCE = 7.5f;
+const float VICTORY_CAMERA_DISTANCE = 15.0f;
 const float VICTORY_CAMERA_ZOOM_DURATION = 2.0f;
 const float VICTORY_CAMERA_ORBIT_DURATION = 1.4f;
 const float VICTORY_CAMERA_ORBIT_ANGLE = -3.14159265f / 2.0f;
@@ -1007,7 +1007,9 @@ int main(int argc, char* argv[])
             model = Matrix_Translate(center.x, center.y, center.z);
             glUniformMatrix4fv(g_model_uniform, 1, GL_FALSE, glm::value_ptr(model));
             glUniform1i(g_object_id_uniform, BLOCK);
-            bool block_occludes_ball = ball_is_rendered && ball_is_in_front_of_camera &&
+            bool block_occludes_ball =
+                g_VictoryCameraPhase == VICTORY_CAMERA_INACTIVE &&
+                ball_is_rendered && ball_is_in_front_of_camera &&
                 SegmentIntersectsBlock(
                     ball_ray_origin, ball_front_center, glm::vec3(center));
             glUniform1i(g_block_dither_enabled_uniform, block_occludes_ball ? 1 : 0);
