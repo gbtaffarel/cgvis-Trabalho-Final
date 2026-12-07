@@ -56,9 +56,26 @@ uniform vec3  flash_light_color[MAX_FLASH_LIGHTS];
 uniform float flash_light_intensity[MAX_FLASH_LIGHTS];
 uniform vec3  ball_glow_color;
 uniform float ball_glow_intensity;
+uniform int   block_dither_enabled;
 
 // O valor de saída ("out") de um Fragment Shader é a cor final do fragmento.
 out vec4 color;
+
+float Bayer4x4Threshold(ivec2 pixel)
+{
+    ivec2 cell = pixel % 4;
+    vec4 row;
+    if (cell.y == 0)
+        row = vec4(0.0, 8.0, 2.0, 10.0);
+    else if (cell.y == 1)
+        row = vec4(12.0, 4.0, 14.0, 6.0);
+    else if (cell.y == 2)
+        row = vec4(3.0, 11.0, 1.0, 9.0);
+    else
+        row = vec4(15.0, 7.0, 13.0, 5.0);
+
+    return (row[cell.x] + 0.5) / 16.0;
+}
 
 // Constantes
 #define M_PI   3.14159265358979323846
@@ -161,6 +178,12 @@ void main()
 
     // Ponto do fragmento no sistema global (World)
     vec4 p = position_world;
+
+    if (object_id == BLOCK && block_dither_enabled != 0 &&
+        Bayer4x4Threshold(ivec2(gl_FragCoord.xy)) < 0.70)
+    {
+        discard;
+    }
 
     // Normal geométrica normalizada no sistema global (w = 0.0, Aula 17-18)
     vec4 n = vec4(normalize(normal.xyz), 0.0);

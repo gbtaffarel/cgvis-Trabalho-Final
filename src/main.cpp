@@ -133,6 +133,42 @@ void DrawVirtualObject(const char* object_name); // Desenha um objeto armazenado
 GLuint LoadShader_Vertex(const char* filename);   // Carrega um vertex shader
 GLuint LoadShader_Fragment(const char* filename); // Carrega um fragment shader
 void LoadShader(const char* filename, GLuint shader_id); // Função utilizada pelas duas acima
+bool SegmentIntersectsBlock(const glm::vec3& start, const glm::vec3& end,
+                            const glm::vec3& center);
+
+bool SegmentIntersectsBlock(const glm::vec3& start, const glm::vec3& end,
+                            const glm::vec3& center)
+{
+    const glm::vec3 half_extent(BLOCK_HALF);
+    const glm::vec3 bounds_min = center - half_extent;
+    const glm::vec3 bounds_max = center + half_extent;
+    const glm::vec3 direction = end - start;
+    float t_enter = 0.0f;
+    float t_exit = 1.0f;
+
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        if (std::fabs(direction[axis]) < 1e-6f)
+        {
+            if (start[axis] < bounds_min[axis] || start[axis] > bounds_max[axis])
+                return false;
+            continue;
+        }
+
+        float t1 = (bounds_min[axis] - start[axis]) / direction[axis];
+        float t2 = (bounds_max[axis] - start[axis]) / direction[axis];
+        if (t1 > t2)
+            std::swap(t1, t2);
+
+        t_enter = std::max(t_enter, t1);
+        t_exit = std::min(t_exit, t2);
+        if (t_enter > t_exit)
+            return false;
+    }
+
+    return true;
+}
+
 GLuint CreateGpuProgram(GLuint vertex_shader_id, GLuint fragment_shader_id); // Cria um programa de GPU
 void PrintObjModelInfo(ObjModel*); // Função para debugging
 
@@ -237,6 +273,7 @@ GLint g_flash_light_color_uniform = -1;
 GLint g_flash_light_intensity_uniform = -1;
 GLint g_ball_glow_color_uniform = -1;
 GLint g_ball_glow_intensity_uniform = -1;
+GLint g_block_dither_enabled_uniform = -1;
 
 // Fontes de luz pontuais temporárias disparadas na coleta de itens (SPEC.md / Aula 17-18)
 const int MAX_FLASH_LIGHTS = 4;
@@ -656,6 +693,36 @@ int main(int argc, char* argv[])
         glUniform3fv(g_ball_glow_color_uniform, 1, glm::value_ptr(g_BallGlowColor));
         glUniform1f(g_ball_glow_intensity_uniform, glow_t * glow_t);
 
+        glm::mat4 ball_model = GetBallModelMatrix(g_Ball);
+        glm::vec4 ball_center = ball_model * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        float ball_bound_radius = BALL_RADIUS *
+            std::max(g_Ball.squish_normal_scale, g_Ball.squish_tangent_scale);
+        bool ball_is_rendered = (g_CameraMode != CAMERA_FIRST_PERSON);
+        glm::vec3 camera_position_world(camera_position_c);
+        glm::vec3 ball_center_world(ball_center);
+        glm::vec3 camera_to_ball = ball_center_world - camera_position_world;
+        float camera_to_ball_distance = glm::length(camera_to_ball);
+        glm::vec3 ball_ray_origin = camera_position_world;
+        glm::vec3 ball_front_center = camera_position_world;
+        bool ball_is_in_front_of_camera = false;
+        if (g_UsePerspectiveProjection && camera_to_ball_distance > ball_bound_radius)
+        {
+            glm::vec3 ray_direction = camera_to_ball / camera_to_ball_distance;
+            ball_front_center = ball_center_world - ray_direction * ball_bound_radius;
+            ball_is_in_front_of_camera = true;
+        }
+        else if (!g_UsePerspectiveProjection)
+        {
+            glm::vec3 ray_direction = glm::normalize(glm::vec3(camera_view_vector));
+            float ball_depth = glm::dot(camera_to_ball, ray_direction);
+            if (ball_depth > ball_bound_radius)
+            {
+                ball_ray_origin = ball_center_world - ball_depth * ray_direction;
+                ball_front_center = ball_center_world - ball_bound_radius * ray_direction;
+                ball_is_in_front_of_camera = true;
+            }
+        }
+
         #define SPHERE        0
         #define BUNNY         1
         #define PLANE         2
@@ -674,13 +741,18 @@ int main(int argc, char* argv[])
             model = Matrix_Translate(center.x, center.y, center.z);
             glUniformMatrix4fv(g_model_uniform, 1, GL_FALSE, glm::value_ptr(model));
             glUniform1i(g_object_id_uniform, BLOCK);
+            bool block_occludes_ball = ball_is_rendered && ball_is_in_front_of_camera &&
+                SegmentIntersectsBlock(
+                    ball_ray_origin, ball_front_center, glm::vec3(center));
+            glUniform1i(g_block_dither_enabled_uniform, block_occludes_ball ? 1 : 0);
             DrawVirtualObject("the_cube");
         }
+        glUniform1i(g_block_dither_enabled_uniform, 0);
 
         // Desenhamos a bola com sua matriz composta (Translação * Squish * Escala * Rolamento)
         if (g_CameraMode != CAMERA_FIRST_PERSON)
         {
-            model = GetBallModelMatrix(g_Ball);
+            model = ball_model;
             glUniformMatrix4fv(g_model_uniform, 1 , GL_FALSE , glm::value_ptr(model));
             glUniform1i(g_object_id_uniform, SPHERE);
             DrawVirtualObject("the_sphere");
@@ -970,6 +1042,7 @@ void LoadShadersFromFiles()
     g_flash_light_intensity_uniform = glGetUniformLocation(g_GpuProgramID, "flash_light_intensity");
     g_ball_glow_color_uniform       = glGetUniformLocation(g_GpuProgramID, "ball_glow_color");
     g_ball_glow_intensity_uniform   = glGetUniformLocation(g_GpuProgramID, "ball_glow_intensity");
+    g_block_dither_enabled_uniform  = glGetUniformLocation(g_GpuProgramID, "block_dither_enabled");
 
     // Variáveis em "shader_fragment.glsl" para acesso das imagens de textura
     glUseProgram(g_GpuProgramID);
