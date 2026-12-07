@@ -130,7 +130,7 @@ inline void InitLevelItems(GameState &game, bool preserve_best = true) {
 
   game.coins_collected = 0;
   game.total_coins = 0;
-  game.keys_collected = 2;
+  game.keys_collected = 0;
   game.total_keys = 0;
   game.bonus_collected.clear();
 
