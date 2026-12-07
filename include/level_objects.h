@@ -429,8 +429,6 @@ inline void UpdateLevelGameplay(GameState &game, BallState &ball,
         game.coins_collected++;
         game.score += item.points;
         if (game.score > game.best_score) game.best_score = game.score;
-        game.status_message = "Moeda coletada! +100 pts";
-        game.status_timer = 1.4f;
         game.recent_events.push_back(
             {item_center, glm::vec3(1.0f, 0.82f, 0.18f), OBJ_COIN, item.points});
       }
@@ -442,13 +440,6 @@ inline void UpdateLevelGameplay(GameState &game, BallState &ball,
         game.keys_collected++;
         game.score += item.points;
         if (game.score > game.best_score) game.best_score = game.score;
-
-        if (AreAllKeysCollected(game)) {
-          game.status_message = "Todas as chaves coletadas! Saida aberta (+500 pts)";
-        } else {
-          game.status_message = "Chave coletada! Falta 1 chave (+500 pts)";
-        }
-        game.status_timer = 2.8f;
         game.recent_events.push_back(
             {item_center, glm::vec3(1.0f, 0.92f, 0.25f), OBJ_KEY, item.points});
       }
@@ -463,8 +454,6 @@ inline void UpdateLevelGameplay(GameState &game, BallState &ball,
         }
         game.score += item.points;
         if (game.score > game.best_score) game.best_score = game.score;
-        game.status_message = "Fruta bonus coletada! +1000 pts";
-        game.status_timer = 2.0f;
         game.recent_events.push_back(
             {item_center, glm::vec3(0.45f, 1.0f, 0.25f), OBJ_BANANA, item.points});
       }
