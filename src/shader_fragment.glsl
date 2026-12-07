@@ -417,6 +417,11 @@ void main()
     // Tone mapping por clamping (Aula 17-18, p. 25)
     color.rgb = min(color.rgb, vec3(1.0));
 
+    vec3 fog_color = pow(vec3(191.0, 240.0, 255.0) / 255.0, vec3(2.2));
+    float fog_distance = length((camera_position - p).xyz);
+    float fog_amount = 0.9 * smoothstep(14.0, 50.0, fog_distance);
+    color.rgb = mix(color.rgb, fog_color, fog_amount);
+
     // Alpha default = 1 = 100% opaco
     color.a = 1.0;
 
