@@ -257,9 +257,159 @@ glm::vec4 g_LastCameraPosition(0.0f, 0.0f, 0.0f, 1.0f);
 glm::vec4 g_LastCameraTarget(0.0f, 0.0f, 0.0f, 1.0f);
 glm::vec4 g_LastCameraUp(0.0f, 1.0f, 0.0f, 0.0f);
 
+enum VictoryCameraPhase
+{
+    VICTORY_CAMERA_INACTIVE,
+    VICTORY_CAMERA_ZOOM_OUT,
+    VICTORY_CAMERA_ORBIT
+};
+
+const float VICTORY_CAMERA_DISTANCE = 7.5f;
+const float VICTORY_CAMERA_ZOOM_DURATION = 1.0f;
+const float VICTORY_CAMERA_ORBIT_DURATION = 0.7f;
+const float VICTORY_CAMERA_ORBIT_ANGLE = -3.14159265f / 2.0f;
+VictoryCameraPhase g_VictoryCameraPhase = VICTORY_CAMERA_INACTIVE;
+float g_VictoryCameraPhaseElapsed = 0.0f;
+int g_VictoryCameraOrbitIndex = 0;
+glm::vec3 g_VictoryBallCenter(0.0f);
+glm::vec3 g_VictoryForward(0.0f, 0.0f, -1.0f);
+glm::vec3 g_VictoryUp(0.0f, 1.0f, 0.0f);
+glm::vec3 g_VictoryRight(1.0f, 0.0f, 0.0f);
+glm::vec4 g_VictoryCameraStartPosition(0.0f, 0.0f, 0.0f, 1.0f);
+glm::vec4 g_VictoryCameraStartTarget(0.0f, 0.0f, 0.0f, 1.0f);
+glm::vec3 g_VictoryCameraStartUp(0.0f, 1.0f, 0.0f);
+glm::vec3 g_VictoryOrbitStartOffset(0.0f);
+glm::vec3 g_VictoryOrbitStartUp(0.0f, 1.0f, 0.0f);
+float g_VictoryCameraStartZoom = VICTORY_CAMERA_DISTANCE;
+
+extern BallState g_Ball;
+
 bool IsIntroCameraAnimating()
 {
     return g_IntroCameraActive || g_IntroCameraTransitioning;
+}
+
+void StartVictoryCamera()
+{
+    g_VictoryCameraPhase = VICTORY_CAMERA_ZOOM_OUT;
+    g_VictoryCameraPhaseElapsed = 0.0f;
+    g_VictoryCameraOrbitIndex = 0;
+    g_VictoryBallCenter = glm::vec3(g_Ball.position_world);
+
+    g_VictoryForward = glm::normalize(glm::vec3(g_Ball.forward));
+    g_VictoryUp = glm::normalize(glm::vec3(g_Ball.up));
+    g_VictoryRight = glm::normalize(glm::cross(g_VictoryForward, g_VictoryUp));
+    g_VictoryUp = glm::normalize(glm::cross(g_VictoryRight, g_VictoryForward));
+
+    g_VictoryCameraStartPosition = g_LastCameraPosition;
+    g_VictoryCameraStartTarget = g_LastCameraTarget;
+    g_VictoryCameraStartUp = glm::vec3(g_LastCameraUp);
+    g_VictoryCameraStartZoom = g_CameraDistance;
+}
+
+void ApplyVictoryCamera(
+    float dt,
+    glm::vec4& camera_position,
+    glm::vec4& camera_view_vector,
+    glm::vec4& camera_up_vector,
+    float& camera_zoom_distance)
+{
+    if (g_VictoryCameraPhase == VICTORY_CAMERA_INACTIVE)
+        return;
+
+    glm::vec3 overhead_position =
+        g_VictoryBallCenter + VICTORY_CAMERA_DISTANCE * g_VictoryUp;
+
+    if (g_VictoryCameraPhase == VICTORY_CAMERA_ZOOM_OUT)
+    {
+        g_VictoryCameraPhaseElapsed += dt;
+        float t = std::min(
+            1.0f,
+            g_VictoryCameraPhaseElapsed / VICTORY_CAMERA_ZOOM_DURATION);
+        float eased_t = t * t * (3.0f - 2.0f * t);
+        glm::vec3 position = glm::mix(
+            glm::vec3(g_VictoryCameraStartPosition),
+            overhead_position,
+            eased_t);
+        glm::vec3 target = glm::mix(
+            glm::vec3(g_VictoryCameraStartTarget),
+            g_VictoryBallCenter,
+            eased_t);
+        glm::vec3 up = glm::mix(
+            g_VictoryCameraStartUp,
+            g_VictoryForward,
+            eased_t);
+        if (glm::length(up) > 1e-6f)
+            up = glm::normalize(up);
+        else
+            up = g_VictoryForward;
+
+        camera_position = glm::vec4(position, 1.0f);
+        camera_view_vector = glm::vec4(target - position, 0.0f);
+        camera_up_vector = glm::vec4(up, 0.0f);
+        camera_zoom_distance = glm::mix(
+            g_VictoryCameraStartZoom,
+            VICTORY_CAMERA_DISTANCE,
+            eased_t);
+
+        if (t >= 1.0f)
+        {
+            g_VictoryCameraPhase = VICTORY_CAMERA_ORBIT;
+            g_VictoryCameraPhaseElapsed = 0.0f;
+            g_VictoryOrbitStartOffset = VICTORY_CAMERA_DISTANCE * g_VictoryUp;
+            g_VictoryOrbitStartUp = g_VictoryForward;
+        }
+        return;
+    }
+
+    if (g_VictoryCameraPhase == VICTORY_CAMERA_ORBIT)
+    {
+        g_VictoryCameraPhaseElapsed += dt;
+        float t = std::min(
+            1.0f,
+            g_VictoryCameraPhaseElapsed / VICTORY_CAMERA_ORBIT_DURATION);
+        float eased_t = t * t * (3.0f - 2.0f * t);
+        glm::vec3 axis;
+        switch (g_VictoryCameraOrbitIndex % 3)
+        {
+            case 0: axis = g_VictoryForward; break;
+            case 1: axis = g_VictoryUp; break;
+            default: axis = g_VictoryRight; break;
+        }
+
+        glm::mat4 rotation = Matrix_Rotate(
+            VICTORY_CAMERA_ORBIT_ANGLE * eased_t,
+            glm::vec4(axis, 0.0f));
+        glm::vec3 offset = glm::vec3(
+            rotation * glm::vec4(g_VictoryOrbitStartOffset, 0.0f));
+        glm::vec3 up = glm::vec3(
+            rotation * glm::vec4(g_VictoryOrbitStartUp, 0.0f));
+        glm::vec3 position = g_VictoryBallCenter + offset;
+
+        camera_position = glm::vec4(position, 1.0f);
+        camera_view_vector = glm::vec4(g_VictoryBallCenter - position, 0.0f);
+        camera_up_vector = glm::vec4(glm::normalize(up), 0.0f);
+        camera_zoom_distance = VICTORY_CAMERA_DISTANCE;
+
+        if (t >= 1.0f)
+        {
+            g_VictoryOrbitStartOffset = offset;
+            g_VictoryOrbitStartUp = glm::normalize(up);
+            ++g_VictoryCameraOrbitIndex;
+            g_VictoryCameraPhaseElapsed = 0.0f;
+            if (g_VictoryCameraOrbitIndex == 6)
+            {
+                g_VictoryCameraOrbitIndex = 0;
+                g_VictoryOrbitStartOffset = VICTORY_CAMERA_DISTANCE * g_VictoryUp;
+                g_VictoryOrbitStartUp = g_VictoryForward;
+                camera_position = glm::vec4(overhead_position, 1.0f);
+                camera_view_vector = glm::vec4(
+                    g_VictoryBallCenter - overhead_position, 0.0f);
+                camera_up_vector = glm::vec4(g_VictoryForward, 0.0f);
+            }
+        }
+        return;
+    }
 }
 
 // Variáveis que controlam rotação do antebraço
@@ -560,6 +710,12 @@ int main(int argc, char* argv[])
             UpdateLevelGameplay(g_Game, g_Ball, prev_ball_pos, dt);
         }
 
+        if (g_Game.level_completed &&
+            g_VictoryCameraPhase == VICTORY_CAMERA_INACTIVE)
+        {
+            StartVictoryCamera();
+        }
+
         // Consome eventos de coleta para disparar luzes pontuais coloridas, brilho na bola e pulsos na HUD
         for (const CollectEvent& ev : g_Game.recent_events)
         {
@@ -726,6 +882,13 @@ int main(int argc, char* argv[])
                 g_IntroCameraTransitioning = false;
         }
 
+        ApplyVictoryCamera(
+            dt,
+            camera_position_c,
+            camera_view_vector,
+            camera_up_vector,
+            camera_zoom_distance);
+
         g_LastCameraPosition = camera_position_c;
         g_LastCameraTarget = camera_position_c + camera_view_vector;
         g_LastCameraUp = camera_up_vector;
@@ -798,7 +961,9 @@ int main(int argc, char* argv[])
         glm::vec4 ball_center = ball_model * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
         float ball_bound_radius = BALL_RADIUS *
             std::max(g_Ball.squish_normal_scale, g_Ball.squish_tangent_scale);
-        bool ball_is_rendered = (g_CameraMode != CAMERA_FIRST_PERSON);
+        bool ball_is_rendered =
+            g_CameraMode != CAMERA_FIRST_PERSON ||
+            g_VictoryCameraPhase != VICTORY_CAMERA_INACTIVE;
         glm::vec3 camera_position_world(camera_position_c);
         glm::vec3 ball_center_world(ball_center);
         glm::vec3 camera_to_ball = ball_center_world - camera_position_world;
@@ -851,7 +1016,8 @@ int main(int argc, char* argv[])
         glUniform1i(g_block_dither_enabled_uniform, 0);
 
         // Desenhamos a bola com sua matriz composta (Translação * Squish * Escala * Rolamento)
-        if (g_CameraMode != CAMERA_FIRST_PERSON)
+        if (g_CameraMode != CAMERA_FIRST_PERSON ||
+            g_VictoryCameraPhase != VICTORY_CAMERA_INACTIVE)
         {
             model = ball_model;
             glUniformMatrix4fv(g_model_uniform, 1 , GL_FALSE , glm::value_ptr(model));
@@ -2375,6 +2541,9 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mod)
         Hud_ResetAnimations(g_Hud);
         g_FlashLights.clear();
         g_BallGlowTimer = 0.0f;
+        g_VictoryCameraPhase = VICTORY_CAMERA_INACTIVE;
+        g_VictoryCameraPhaseElapsed = 0.0f;
+        g_VictoryCameraOrbitIndex = 0;
     }
 
     // Se o usuário apertar a tecla P, utilizamos projeção perspectiva.
