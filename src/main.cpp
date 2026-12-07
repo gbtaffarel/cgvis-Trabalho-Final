@@ -364,7 +364,7 @@ int main(int argc, char* argv[])
     LoadTextureImage("../../data/texture/coin_diff_1k.png", true);                  // TextureImage2
     LoadTextureImage("../../data/texture/key_diff_1k.png", true);                   // TextureImage3
     LoadTextureImage("../../data/texture/RoadLines021A_1K-PNG_NormalGL.png", false);  // TextureImage4
-    LoadTextureImage("../../data/texture/RoadLines021A_1K-PNG_Roughness.png", false); // TextureImage5
+    LoadTextureImage("../../data/texture/ball_tex.png", true);                        // TextureImage5
     LoadTextureImage("../../data/texture/RoadLines021A.png", true);                 // TextureImage6
     LoadTextureImage("../../data/texture/banana_diff_1k.png", true);                // TextureImage7
     LoadTextureImage("../../data/texture/Metal055A_1K-JPG_Roughness.jpg", false);   // TextureImage8

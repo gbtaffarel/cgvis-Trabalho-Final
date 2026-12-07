@@ -189,13 +189,12 @@ void main()
         U = (theta + M_PI) / (2.0 * M_PI);
         V = (phi + M_PI_2) / M_PI;
 
-        // Material esverdeado original (import_models_and_textures):
-        // difusa de TextureImage5 tintada em verde + normal mapping TBN (TextureImage4) + especular (TextureImage8)
+        // Textura da bola com normal map e rugosidade
         vec3 base_tex  = texture(TextureImage5, vec2(U, V)).rgb;
         vec3 rough_tex = texture(TextureImage8, vec2(U, V)).rgb;
         n = PerturbNormalFromMap(p.xyz, n.xyz, vec2(U, V), texture(TextureImage4, vec2(U, V)).rgb, 0.70);
 
-        Kd0        = base_tex * vec3(0.14, 0.68, 0.16);
+        Kd0        = base_tex;
         Ks0        = vec3(0.55) * rough_tex + vec3(0.18);
         q_blinn    = 128.0;
 
