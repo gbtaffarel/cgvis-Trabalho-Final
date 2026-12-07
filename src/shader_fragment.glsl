@@ -38,7 +38,6 @@ uniform sampler2D TextureImage0;
 uniform sampler2D TextureImage1;
 uniform sampler2D TextureImage2;
 uniform sampler2D TextureImage3;
-uniform sampler2D TextureImage4;
 uniform sampler2D TextureImage5;
 uniform sampler2D TextureImage6;
 uniform sampler2D TextureImage7;
@@ -64,6 +63,17 @@ out vec4 color;
 // Constantes
 #define M_PI   3.14159265358979323846
 #define M_PI_2 1.57079632679489661923
+
+// Ajusta a derivada da longitude para o delta periódico mais curto.
+vec2 CorrectSphericalUvGradient(vec2 gradient)
+{
+    if (gradient.x > 0.5)
+        gradient.x -= 1.0;
+    else if (gradient.x < -0.5)
+        gradient.x += 1.0;
+
+    return gradient;
+}
 
 // Constrói uma base ortonormal tangente (T, B, N) no espaço do mundo a partir
 // das derivadas espaciais de posição e UV, aplicando o normal map codificado em
@@ -189,13 +199,14 @@ void main()
         U = (theta + M_PI) / (2.0 * M_PI);
         V = (phi + M_PI_2) / M_PI;
 
-        // Textura da bola com normal map e rugosidade
-        vec3 base_tex  = texture(TextureImage5, vec2(U, V)).rgb;
-        vec3 rough_tex = texture(TextureImage8, vec2(U, V)).rgb;
-        n = PerturbNormalFromMap(p.xyz, n.xyz, vec2(U, V), texture(TextureImage4, vec2(U, V)).rgb, 0.70);
+        // Corrige os gradientes da longitude no ponto onde U cruza 0/1.
+        vec2 sphere_uv = vec2(U, V);
+        vec2 sphere_uv_dx = CorrectSphericalUvGradient(dFdx(sphere_uv));
+        vec2 sphere_uv_dy = CorrectSphericalUvGradient(dFdy(sphere_uv));
+        vec3 base_tex = textureGrad(TextureImage5, sphere_uv, sphere_uv_dx, sphere_uv_dy).rgb;
 
         Kd0        = base_tex;
-        Ks0        = vec3(0.55) * rough_tex + vec3(0.18);
+        Ks0        = vec3(0.45);
         q_blinn    = 128.0;
 
         if (ball_glow_intensity > 0.001)
