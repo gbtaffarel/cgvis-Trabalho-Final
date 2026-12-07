@@ -688,6 +688,8 @@ int main(int argc, char* argv[])
 
         if (g_IntroCameraActive && g_IntroCameraReturnRequested)
         {
+            g_Game.status_message.clear();
+            g_Game.status_timer = 0.0f;
             g_IntroCameraActive = false;
             g_IntroCameraTransitioning = true;
             g_IntroCameraTransitionElapsed = 0.0f;
