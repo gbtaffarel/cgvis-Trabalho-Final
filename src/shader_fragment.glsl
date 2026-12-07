@@ -207,7 +207,7 @@ void main()
 
         Kd0        = base_tex;
         Ks0        = vec3(0.45);
-        q_blinn    = 128.0;
+        q_blinn    = 1000.0;
 
         if (ball_glow_intensity > 0.001)
         {
