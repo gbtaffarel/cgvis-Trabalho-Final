@@ -265,8 +265,8 @@ enum VictoryCameraPhase
 };
 
 const float VICTORY_CAMERA_DISTANCE = 7.5f;
-const float VICTORY_CAMERA_ZOOM_DURATION = 1.0f;
-const float VICTORY_CAMERA_ORBIT_DURATION = 0.7f;
+const float VICTORY_CAMERA_ZOOM_DURATION = 2.0f;
+const float VICTORY_CAMERA_ORBIT_DURATION = 1.4f;
 const float VICTORY_CAMERA_ORBIT_ANGLE = -3.14159265f / 2.0f;
 VictoryCameraPhase g_VictoryCameraPhase = VICTORY_CAMERA_INACTIVE;
 float g_VictoryCameraPhaseElapsed = 0.0f;
