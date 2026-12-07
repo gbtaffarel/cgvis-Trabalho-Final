@@ -47,7 +47,6 @@ uniform sampler2D TextureImage9;
 uniform sampler2D TextureImage10;
 uniform sampler2D TextureImage11;
 uniform sampler2D TextureImage12;
-uniform samplerCube SkyboxCubeMap;
 uniform sampler2D ShadowMap;
 
 // Fontes de luz pontuais temporárias para brilhos coloridos na coleta (SPEC.md / Aula 17-18)
@@ -171,13 +170,11 @@ void main()
     float U = 0.0;
     float V = 0.0;
 
-    // Parâmetros de material (Blinn-Phong + Reflection Mapping do Skybox, Aulas 17-18 e 21)
+    // Parâmetros de material (Blinn-Phong)
     vec3  Kd0        = vec3(0.0);
     vec3  Ks0        = vec3(0.0);
     vec3  emissive   = vec3(0.0);
     float q_blinn    = 32.0;
-    float env_factor = 0.0;
-    vec3  env_tint   = vec3(1.0);
 
     if ( object_id == SPHERE )
     {
@@ -201,8 +198,6 @@ void main()
         Kd0        = base_tex * vec3(0.14, 0.68, 0.16);
         Ks0        = vec3(0.55) * rough_tex + vec3(0.18);
         q_blinn    = 128.0;
-        env_factor = 0.14;
-        env_tint   = vec3(1.0, 1.0, 1.0);
 
         if (ball_glow_intensity > 0.001)
         {
@@ -240,12 +235,10 @@ void main()
 
         vec3 albedo = texture(TextureImage2, vec2(U, V)).rgb;
         float rough = texture(TextureImage8, vec2(U, V)).r;
-        // Metal dourado: difusa contida + especular e reflexão ambiental tingidos pelo metal (Aula 21)
+        // Metal dourado: difusa contida e especular tingidos pelo metal
         Kd0        = albedo * 0.76;
         Ks0        = mix(vec3(1.0, 0.85, 0.40), albedo * 1.45, 0.6) * (1.25 - 0.55 * rough);
         q_blinn    = mix(96.0, 28.0, rough);
-        env_factor = 0.34 * (1.0 - 0.45 * rough);
-        env_tint   = mix(vec3(1.0, 0.86, 0.42), albedo, 0.5);
     }
     else if ( object_id == KEY )
     {
@@ -254,12 +247,10 @@ void main()
 
         vec3 albedo = texture(TextureImage3, vec2(U, V)).rgb;
         float rough = texture(TextureImage8, vec2(U, V)).r;
-        // Metal dourado polido com brilho alto e reflexão do Skybox
+        // Metal dourado polido com brilho alto
         Kd0        = albedo * 0.80;
         Ks0        = mix(vec3(1.0, 0.90, 0.45), albedo * 1.5, 0.6) * (1.30 - 0.45 * rough);
         q_blinn    = mix(112.0, 36.0, rough);
-        env_factor = 0.38 * (1.0 - 0.4 * rough);
-        env_tint   = mix(vec3(1.0, 0.90, 0.48), albedo, 0.5);
     }
     else if ( object_id == BANANA )
     {
@@ -333,16 +324,6 @@ void main()
     float spec1 = pow(max(0.0, dot(n, h1)), q_blinn);
     float spec2 = pow(max(0.0, dot(n, h2)), q_blinn);
 
-    // Reflection Mapping com o Environment Cube no infinito (Aula 21, págs. 26-36)
-    vec3 env_refl = vec3(0.0);
-    if (env_factor > 0.0)
-    {
-        vec3 refl_dir = reflect(-v.xyz, n.xyz);
-        vec3 env_sample = texture(SkyboxCubeMap, refl_dir).rgb;
-        float fresnel = mix(0.35, 1.0, pow(1.0 - max(0.0, dot(n.xyz, v.xyz)), 3.0));
-        env_refl = env_sample * env_tint * env_factor * fresnel;
-    }
-
     // Fontes pontuais temporárias dos brilhos coloridos de coleta com decaimento quadrático (Aula 17-18)
     vec3 flash_contrib = vec3(0.0);
     for (int i = 0; i < MAX_FLASH_LIGHTS; ++i)
@@ -373,7 +354,7 @@ void main()
     vec3 direct1 = (1.0 - 0.68 * shadow) * (Kd0 * I1 * lambert1 + Ks0 * I1 * spec1);
     vec3 direct2 = Kd0 * I2 * lambert2 + Ks0 * I2 * (0.35 * spec2);
 
-    color.rgb = ambient + direct1 + direct2 + flash_contrib + env_refl + emissive;
+    color.rgb = ambient + direct1 + direct2 + flash_contrib + emissive;
 
     // Tone mapping por clamping (Aula 17-18, p. 25)
     color.rgb = min(color.rgb, vec3(1.0));

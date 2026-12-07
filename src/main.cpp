@@ -986,7 +986,6 @@ void LoadShadersFromFiles()
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage10"), 10);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage11"), 11);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage12"), 12);
-    glUniform1i(glGetUniformLocation(g_GpuProgramID, "SkyboxCubeMap"), SKYBOX_TEXTURE_UNIT);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "ShadowMap"), SHADOW_TEXTURE_UNIT);
     glUseProgram(0);
 
