@@ -128,7 +128,7 @@ void LoadShadowShaders(); // Carrega shaders do passe de profundidade (Shadow Ma
 void RenderShadowPass(GLFWwindow* window, float current_time, const glm::mat4& light_space_matrix); // Passe 1 de sombra
 void ComputeNormals(ObjModel* model); // Computa normais de um ObjModel, caso não existam.
 void LoadShadersFromFiles(); // Carrega os shaders de vértice e fragmento, criando um programa de GPU
-void LoadTextureImage(const char* filename, bool is_srgb = true); // Função que carrega imagens de textura
+void LoadTextureImage(const char* filename, bool is_srgb = true, bool repeat_s = false); // Função que carrega imagens de textura
 void DrawVirtualObject(const char* object_name); // Desenha um objeto armazenado em g_VirtualScene
 GLuint LoadShader_Vertex(const char* filename);   // Carrega um vertex shader
 GLuint LoadShader_Fragment(const char* filename); // Carrega um fragment shader
@@ -364,7 +364,7 @@ int main(int argc, char* argv[])
     LoadTextureImage("../../data/texture/coin_diff_1k.png", true);                  // TextureImage2
     LoadTextureImage("../../data/texture/key_diff_1k.png", true);                   // TextureImage3
     LoadTextureImage("../../data/texture/RoadLines021A_1K-PNG_NormalGL.png", false);  // TextureImage4
-    LoadTextureImage("../../data/texture/RoadLines021A_1K-PNG_Roughness.png", false); // TextureImage5
+    LoadTextureImage("../../data/texture/ball_tex.png", true, true);                  // TextureImage5
     LoadTextureImage("../../data/texture/RoadLines021A.png", true);                 // TextureImage6
     LoadTextureImage("../../data/texture/banana_diff_1k.png", true);                // TextureImage7
     LoadTextureImage("../../data/texture/Metal055A_1K-JPG_Roughness.jpg", false);   // TextureImage8
@@ -836,7 +836,7 @@ void DisplaySampleObjects(glm::mat4 &model){
 
 
 // Função que carrega uma imagem para ser utilizada como textura
-void LoadTextureImage(const char* filename, bool is_srgb)
+void LoadTextureImage(const char* filename, bool is_srgb, bool repeat_s)
 {
     printf("Carregando imagem \"%s\"... ", filename);
 
@@ -862,7 +862,7 @@ void LoadTextureImage(const char* filename, bool is_srgb)
     glGenSamplers(1, &sampler_id);
 
     // Veja slides 95-96 do documento Aula_20_Mapeamento_de_Texturas.pdf
-    glSamplerParameteri(sampler_id, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(sampler_id, GL_TEXTURE_WRAP_S, repeat_s ? GL_REPEAT : GL_CLAMP_TO_EDGE);
     glSamplerParameteri(sampler_id, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
     // Parâmetros de amostragem da textura.
@@ -977,7 +977,6 @@ void LoadShadersFromFiles()
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage1"), 1);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage2"), 2);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage3"), 3);
-    glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage4"), 4);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage5"), 5);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage6"), 6);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage7"), 7);
@@ -986,7 +985,6 @@ void LoadShadersFromFiles()
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage10"), 10);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage11"), 11);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "TextureImage12"), 12);
-    glUniform1i(glGetUniformLocation(g_GpuProgramID, "SkyboxCubeMap"), SKYBOX_TEXTURE_UNIT);
     glUniform1i(glGetUniformLocation(g_GpuProgramID, "ShadowMap"), SHADOW_TEXTURE_UNIT);
     glUseProgram(0);
 
