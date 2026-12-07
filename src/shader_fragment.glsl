@@ -142,7 +142,26 @@ vec4 PerturbNormalFromMap(vec3 geom_n, vec3 world_p, vec2 uv, vec3 map_rgb, floa
     return vec4(perturbed, 0.0);
 }
 
-// Avalia fator de sombra [0, 1] via Shadow Map com filtragem PCF 3x3
+const vec2 POISSON_DISK[16] = vec2[16](
+    vec2(-0.94201624, -0.39906216),
+    vec2( 0.94558609, -0.76890725),
+    vec2(-0.09418410, -0.92938870),
+    vec2( 0.34495938,  0.29387760),
+    vec2(-0.91588581,  0.45771432),
+    vec2(-0.81544232, -0.87912464),
+    vec2(-0.38277543,  0.27676845),
+    vec2( 0.97484398,  0.75648379),
+    vec2( 0.44323325, -0.97511554),
+    vec2( 0.53742981, -0.47373420),
+    vec2(-0.26496911, -0.41893023),
+    vec2( 0.79197514,  0.19090188),
+    vec2(-0.24188840,  0.99706507),
+    vec2(-0.81409955,  0.91437590),
+    vec2( 0.19984126,  0.78641367),
+    vec2( 0.14383161, -0.14100790)
+);
+
+// Avalia fator de sombra [0, 1] via PCF Poisson rotacionada
 float ComputeShadowFactor(vec4 pos_ls, vec4 n_world, vec4 l_dir)
 {
     float ndotl = dot(n_world, l_dir);
@@ -157,17 +176,23 @@ float ComputeShadowFactor(vec4 pos_ls, vec4 n_world, vec4 l_dir)
 
     float bias = max(0.0045 * (1.0 - ndotl), 0.0012);
     vec2 texel_size = 1.0 / vec2(textureSize(ShadowMap, 0));
+    float random_angle = fract(
+        sin(dot(position_world.xyz, vec3(12.9898, 78.233, 37.719))) *
+        43758.5453) * (2.0 * M_PI);
+    float rotation_cos = cos(random_angle);
+    float rotation_sin = sin(random_angle);
+    mat2 rotation = mat2(
+        rotation_cos, rotation_sin,
+        -rotation_sin, rotation_cos);
 
     float shadow = 0.0;
-    for (int x = -1; x <= 1; ++x)
+    for (int i = 0; i < 16; ++i)
     {
-        for (int y = -1; y <= 1; ++y)
-        {
-            float pcf_depth = texture(ShadowMap, proj.xy + vec2(float(x), float(y)) * texel_size).r;
-            shadow += (proj.z - bias > pcf_depth) ? 1.0 : 0.0;
-        }
+        vec2 sample_offset = rotation * POISSON_DISK[i] * texel_size * 2.0;
+        float pcf_depth = texture(ShadowMap, proj.xy + sample_offset).r;
+        shadow += (proj.z - bias > pcf_depth) ? 1.0 : 0.0;
     }
-    return shadow / 9.0;
+    return shadow / 16.0;
 }
 
 void main()
