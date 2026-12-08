@@ -257,6 +257,18 @@ glm::vec4 g_LastCameraPosition(0.0f, 0.0f, 0.0f, 1.0f);
 glm::vec4 g_LastCameraTarget(0.0f, 0.0f, 0.0f, 1.0f);
 glm::vec4 g_LastCameraUp(0.0f, 1.0f, 0.0f, 0.0f);
 
+enum LossSequencePhase
+{
+    LOSS_SEQUENCE_INACTIVE,
+    LOSS_SEQUENCE_DITHERING,
+    LOSS_SEQUENCE_RESPAWN_FALL
+};
+
+const float LOSS_DITHER_DURATION = 0.7f;
+LossSequencePhase g_LossSequencePhase = LOSS_SEQUENCE_INACTIVE;
+float g_LossSequenceElapsed = 0.0f;
+float g_BallDitherAmount = 0.0f;
+
 enum VictoryCameraPhase
 {
     VICTORY_CAMERA_INACTIVE,
@@ -292,6 +304,11 @@ extern BallState g_Ball;
 bool IsIntroCameraAnimating()
 {
     return g_IntroCameraActive || g_IntroCameraTransitioning;
+}
+
+bool IsLossSequenceActive()
+{
+    return g_LossSequencePhase != LOSS_SEQUENCE_INACTIVE;
 }
 
 void StartVictoryCamera()
@@ -473,6 +490,7 @@ GLint g_flash_light_intensity_uniform = -1;
 GLint g_ball_glow_color_uniform = -1;
 GLint g_ball_glow_intensity_uniform = -1;
 GLint g_block_dither_enabled_uniform = -1;
+GLint g_ball_dither_amount_uniform = -1;
 
 // Fontes de luz pontuais temporárias disparadas na coleta de itens (SPEC.md / Aula 17-18)
 const int MAX_FLASH_LIGHTS = 4;
@@ -508,6 +526,7 @@ GLuint g_ShadowDepthMap = 0;
 GLuint g_ShadowProgramID = 0;
 GLint  g_shadow_light_space_uniform = -1;
 GLint  g_shadow_model_uniform = -1;
+GLint  g_shadow_ball_dither_amount_uniform = -1;
 GLint  g_light_space_uniform = -1;
 
 // Estado global da bola, do nível, da HUD e controles de movimentação/câmera
@@ -701,7 +720,8 @@ int main(int argc, char* argv[])
         }
         g_IntroCameraReturnRequested = false;
 
-        const bool gameplay_movement_enabled = !IsIntroCameraAnimating();
+        const bool gameplay_movement_enabled =
+            !IsIntroCameraAnimating() && !IsLossSequenceActive();
 
         if (g_IntroCameraActive)
         {
@@ -739,6 +759,49 @@ int main(int argc, char* argv[])
 
             // Atualizamos temporizador e testes de intersecção com moedas, chaves, bananas, espinhos e saída
             UpdateLevelGameplay(g_Game, g_Ball, prev_ball_pos, dt);
+        }
+
+        if (g_LossSequencePhase == LOSS_SEQUENCE_INACTIVE && g_Game.is_dead)
+        {
+            g_LossSequencePhase = LOSS_SEQUENCE_DITHERING;
+            g_LossSequenceElapsed = 0.0f;
+            g_BallDitherAmount = 0.0f;
+            g_Game.status_message.clear();
+            g_Game.status_timer = 0.0f;
+            g_LeftMouseButtonPressed = false;
+            g_RightMouseButtonPressed = false;
+            g_MiddleMouseButtonPressed = false;
+        }
+
+        if (g_LossSequencePhase == LOSS_SEQUENCE_DITHERING)
+        {
+            g_LossSequenceElapsed += dt;
+            g_BallDitherAmount = std::min(
+                1.0f, g_LossSequenceElapsed / LOSS_DITHER_DURATION);
+            if (g_LossSequenceElapsed >= LOSS_DITHER_DURATION)
+            {
+                ResetBallState(g_Ball);
+                InitLevelItems(g_Game, true);
+                g_Ball.current_block = {0, 2, 0};
+                g_Ball.position_world =
+                    BlockCenterWorld(g_Ball.current_block) +
+                    (BLOCK_HALF + BALL_RADIUS) * g_Ball.up;
+                g_Ball.is_falling = true;
+                // Offset the fall-step threshold so landing matches the platform height.
+                g_Ball.fall_distance = -BLOCK_HALF;
+                g_LossSequencePhase = LOSS_SEQUENCE_RESPAWN_FALL;
+                g_LossSequenceElapsed = 0.0f;
+                g_BallDitherAmount = 0.0f;
+            }
+        }
+        else if (g_LossSequencePhase == LOSS_SEQUENCE_RESPAWN_FALL)
+        {
+            UpdateBallPhysics(g_Ball, dt, false, false, false, false);
+            if (!g_Ball.is_falling)
+            {
+                g_LossSequencePhase = LOSS_SEQUENCE_INACTIVE;
+                g_LossSequenceElapsed = 0.0f;
+            }
         }
 
         if (g_Game.level_completed &&
@@ -1055,6 +1118,7 @@ int main(int argc, char* argv[])
             model = ball_model;
             glUniformMatrix4fv(g_model_uniform, 1 , GL_FALSE , glm::value_ptr(model));
             glUniform1i(g_object_id_uniform, SPHERE);
+            glUniform1f(g_ball_dither_amount_uniform, g_BallDitherAmount);
             DrawVirtualObject("the_sphere");
         }
 
@@ -1343,6 +1407,7 @@ void LoadShadersFromFiles()
     g_ball_glow_color_uniform       = glGetUniformLocation(g_GpuProgramID, "ball_glow_color");
     g_ball_glow_intensity_uniform   = glGetUniformLocation(g_GpuProgramID, "ball_glow_intensity");
     g_block_dither_enabled_uniform  = glGetUniformLocation(g_GpuProgramID, "block_dither_enabled");
+    g_ball_dither_amount_uniform    = glGetUniformLocation(g_GpuProgramID, "ball_dither_amount");
 
     // Variáveis em "shader_fragment.glsl" para acesso das imagens de textura
     glUseProgram(g_GpuProgramID);
@@ -1485,6 +1550,8 @@ void LoadShadowShaders()
     g_ShadowProgramID = CreateGpuProgram(vs, fs);
     g_shadow_light_space_uniform = glGetUniformLocation(g_ShadowProgramID, "light_space_matrix");
     g_shadow_model_uniform = glGetUniformLocation(g_ShadowProgramID, "model");
+    g_shadow_ball_dither_amount_uniform =
+        glGetUniformLocation(g_ShadowProgramID, "ball_dither_amount");
 }
 
 void InitShadowMap()
@@ -1537,6 +1604,7 @@ void RenderShadowPass(GLFWwindow* window, float current_time, const glm::mat4& l
     // 1) A bola (projeta sombra inclusive em 1ª pessoa)
     glm::mat4 model = GetBallModelMatrix(g_Ball);
     glUniformMatrix4fv(g_shadow_model_uniform, 1, GL_FALSE, glm::value_ptr(model));
+    glUniform1f(g_shadow_ball_dither_amount_uniform, g_BallDitherAmount);
     draw_geometry_only("the_sphere");
 
     // 2) Moedas, chaves, bananas, espinhos e saída
@@ -2340,6 +2408,17 @@ double g_LastCursorPosX, g_LastCursorPosY;
 // Função callback chamada sempre que o usuário aperta algum dos botões do mouse
 void MouseButtonCallback(GLFWwindow* window, int button, int action, int mods)
 {
+    if (IsLossSequenceActive())
+    {
+        if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE)
+            g_LeftMouseButtonPressed = false;
+        if (button == GLFW_MOUSE_BUTTON_RIGHT && action == GLFW_RELEASE)
+            g_RightMouseButtonPressed = false;
+        if (button == GLFW_MOUSE_BUTTON_MIDDLE && action == GLFW_RELEASE)
+            g_MiddleMouseButtonPressed = false;
+        return;
+    }
+
     if (action == GLFW_PRESS && g_IntroCameraActive)
         g_IntroCameraReturnRequested = true;
 
@@ -2397,6 +2476,9 @@ void MouseButtonCallback(GLFWwindow* window, int button, int action, int mods)
 // cima da janela OpenGL.
 void CursorPosCallback(GLFWwindow* window, double xpos, double ypos)
 {
+    if (IsLossSequenceActive())
+        return;
+
     // Abaixo executamos o seguinte: caso o botão esquerdo do mouse esteja
     // pressionado, computamos quanto que o mouse se movimento desde o último
     // instante de tempo, e usamos esta movimentação para atualizar os
@@ -2465,6 +2547,9 @@ void CursorPosCallback(GLFWwindow* window, double xpos, double ypos)
 // Função callback chamada sempre que o usuário movimenta a "rodinha" do mouse.
 void ScrollCallback(GLFWwindow* window, double xoffset, double yoffset)
 {
+    if (IsLossSequenceActive())
+        return;
+
     if (g_IntroCameraActive)
         g_IntroCameraReturnRequested = true;
 
@@ -2500,6 +2585,9 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mod)
     // Se o usuário pressionar a tecla ESC, fechamos a janela.
     if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS)
         glfwSetWindowShouldClose(window, GL_TRUE);
+
+    if (IsLossSequenceActive())
+        return;
 
     // O código abaixo implementa a seguinte lógica:
     //   Se apertar tecla X       então g_AngleX += delta;

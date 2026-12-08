@@ -400,8 +400,6 @@ inline void UpdateLevelGameplay(GameState &game, BallState &ball,
     game.time_out = true;
     game.is_dead = true;
     game.state_timer = 1.8f;
-    game.status_message = "Tempo esgotado! Reiniciando nivel...";
-    game.status_timer = 1.8f;
     return;
   }
 
@@ -409,8 +407,6 @@ inline void UpdateLevelGameplay(GameState &game, BallState &ball,
   if (ball.fell_out_of_bounds) {
     game.is_dead = true;
     game.state_timer = 1.2f;
-    game.status_message = "Voce caiu! Reiniciando nivel...";
-    game.status_timer = 1.2f;
     return;
   }
 
@@ -464,8 +460,6 @@ inline void UpdateLevelGameplay(GameState &game, BallState &ball,
           TestSphereCanonicalSpikeIntersection(mid_pos, BALL_RADIUS * 0.85f, item)) {
         game.is_dead = true;
         game.state_timer = 1.5f;
-        game.status_message = "Voce atingiu os espinhos! Reiniciando...";
-        game.status_timer = 1.5f;
         return;
       }
     } else if (item.type == OBJ_EXIT) {
