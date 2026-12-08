@@ -766,6 +766,8 @@ int main(int argc, char* argv[])
             g_LossSequencePhase = LOSS_SEQUENCE_DITHERING;
             g_LossSequenceElapsed = 0.0f;
             g_BallDitherAmount = 0.0f;
+            g_Game.status_message.clear();
+            g_Game.status_timer = 0.0f;
             g_LeftMouseButtonPressed = false;
             g_RightMouseButtonPressed = false;
             g_MiddleMouseButtonPressed = false;
