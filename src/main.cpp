@@ -50,6 +50,7 @@
 #include "matrices.h"
 #include "textrendering.h"
 #include "ball_movement.h"
+#include "collisions.h"
 #include "level_objects.h"
 #include "hud.h"
 
@@ -133,41 +134,6 @@ void DrawVirtualObject(const char* object_name); // Desenha um objeto armazenado
 GLuint LoadShader_Vertex(const char* filename);   // Carrega um vertex shader
 GLuint LoadShader_Fragment(const char* filename); // Carrega um fragment shader
 void LoadShader(const char* filename, GLuint shader_id); // Função utilizada pelas duas acima
-bool SegmentIntersectsBlock(const glm::vec3& start, const glm::vec3& end,
-                            const glm::vec3& center);
-
-bool SegmentIntersectsBlock(const glm::vec3& start, const glm::vec3& end,
-                            const glm::vec3& center)
-{
-    const glm::vec3 half_extent(BLOCK_HALF);
-    const glm::vec3 bounds_min = center - half_extent;
-    const glm::vec3 bounds_max = center + half_extent;
-    const glm::vec3 direction = end - start;
-    float t_enter = 0.0f;
-    float t_exit = 1.0f;
-
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        if (std::fabs(direction[axis]) < 1e-6f)
-        {
-            if (start[axis] < bounds_min[axis] || start[axis] > bounds_max[axis])
-                return false;
-            continue;
-        }
-
-        float t1 = (bounds_min[axis] - start[axis]) / direction[axis];
-        float t2 = (bounds_max[axis] - start[axis]) / direction[axis];
-        if (t1 > t2)
-            std::swap(t1, t2);
-
-        t_enter = std::max(t_enter, t1);
-        t_exit = std::min(t_exit, t2);
-        if (t_enter > t_exit)
-            return false;
-    }
-
-    return true;
-}
 
 GLuint CreateGpuProgram(GLuint vertex_shader_id, GLuint fragment_shader_id); // Cria um programa de GPU
 void PrintObjModelInfo(ObjModel*); // Função para debugging
@@ -1104,8 +1070,9 @@ int main(int argc, char* argv[])
             bool block_occludes_ball =
                 g_VictoryCameraPhase == VICTORY_CAMERA_INACTIVE &&
                 ball_is_rendered && ball_is_in_front_of_camera &&
-                SegmentIntersectsBlock(
-                    ball_ray_origin, ball_front_center, glm::vec3(center));
+                TestSegmentAABBIntersection(
+                    ball_ray_origin, ball_front_center, glm::vec3(center),
+                    glm::vec3(BLOCK_HALF));
             glUniform1i(g_block_dither_enabled_uniform, block_occludes_ball ? 1 : 0);
             DrawVirtualObject("the_cube");
         }

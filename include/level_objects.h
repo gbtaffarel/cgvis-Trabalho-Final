@@ -11,6 +11,7 @@
 #include <glm/vec4.hpp>
 
 #include "ball_movement.h"
+#include "collisions.h"
 #include "matrices.h"
 
 // Tipos de objetos interativos presentes no nível (alinhados aos .obj em data/obj/)
@@ -303,69 +304,15 @@ inline glm::mat4 GetLevelItemModelMatrix(const LevelItem &item, float current_ti
          Matrix_Scale(item.scale, item.scale, item.scale);
 }
 
-// Teste estático Esfera x Esfera em 3D (Aula 24 - Detecção de Colisão)
-inline bool TestSphereSphereIntersection(glm::vec4 c1, float r1,
-                                         glm::vec4 c2, float r2) {
-  glm::vec4 diff = c1 - c2; // Ponto - Ponto = Vetor (w = 0)
-  float dist_sq = dotproduct(diff, diff);
-  float rad_sum = r1 + r2;
-  return dist_sq <= (rad_sum * rad_sum);
-}
-
-// Teste contínuo Segmento [a, b] x Esfera (s, r) para evitar tunneling
-// Fórmula quadrática da Aula 24 - Detecção de Colisão (págs. 13-17) restrita a t in [0, 1]
-inline bool TestSegmentSphereIntersection(glm::vec4 a, glm::vec4 b,
-                                          glm::vec4 s, float radius) {
-  if (TestSphereSphereIntersection(a, 0.0f, s, radius) ||
-      TestSphereSphereIntersection(b, 0.0f, s, radius)) {
-    return true;
-  }
-
-  glm::vec4 d = b - a; // Vetor direção do segmento (w = 0)
-  float A = dotproduct(d, d);
-  if (A < 1e-8f) {
-    return false;
-  }
-
-  glm::vec4 m = a - s; // Vetor (a - s) (w = 0)
-  float B = 2.0f * dotproduct(d, m);
-  float C = dotproduct(m, m) - radius * radius;
-  float delta = B * B - 4.0f * A * C;
-
-  if (delta < 0.0f) {
-    return false;
-  }
-
-  float sqrt_delta = std::sqrt(delta);
-  float t1 = (-B - sqrt_delta) / (2.0f * A);
-  float t2 = (-B + sqrt_delta) / (2.0f * A);
-
-  return (t1 >= 0.0f && t1 <= 1.0f) || (t2 >= 0.0f && t2 <= 1.0f);
-}
-
 // Teste Esfera x AABB em espaço canônico local do obstáculo via transformação inversa M^-1
 // (Aula 24 - Detecção de Colisão, p. 12: suporta espinhos em qualquer face do bloco!)
 inline bool TestSphereCanonicalSpikeIntersection(glm::vec4 sphere_world, float radius,
                                                  const LevelItem &spike) {
   glm::vec4 box_center_world = GetLevelItemCollisionCenter(spike);
   glm::mat4 align = AlignUpToNormalMatrix(spike.surface_normal);
-
-  // Como align é ortonormal, align^-1 = align^T (Aula 08)
-  glm::vec4 diff_world = sphere_world - box_center_world;
-  glm::vec4 local_p = glm::transpose(align) * diff_world;
-
-  float hx = spike.aabb_half.x;
-  float hy = spike.aabb_half.y;
-  float hz = spike.aabb_half.z;
-
-  float cx = std::max(-hx, std::min(local_p.x, hx));
-  float cy = std::max(-hy, std::min(local_p.y, hy));
-  float cz = std::max(-hz, std::min(local_p.z, hz));
-
-  float dx = local_p.x - cx;
-  float dy = local_p.y - cy;
-  float dz = local_p.z - cz;
-  return (dx * dx + dy * dy + dz * dz) <= (radius * radius);
+  return TestSphereOrientedBoxIntersection(sphere_world, radius,
+                                           box_center_world, align,
+                                           spike.aabb_half);
 }
 
 // Atualiza temporizador do nível, colisões contínuas e estados de vitória/derrota

@@ -11,6 +11,7 @@
 #include <glm/mat4x4.hpp>
 #include <glm/vec4.hpp>
 
+#include "collisions.h"
 #include "matrices.h"
 
 // Constantes geométricas e físicas do mundo (estilo Kula World)
@@ -487,15 +488,11 @@ inline void ResolveJumpCollisions(BallState &ball) {
     glm::vec4 c = BlockCenterWorld(b);
     glm::vec4 p = ball.position_world;
 
-    // Ponto mais próximo na AABB do bloco [c - BLOCK_HALF, c + BLOCK_HALF]
-    float qx = std::max(c.x - BLOCK_HALF, std::min(p.x, c.x + BLOCK_HALF));
-    float qy = std::max(c.y - BLOCK_HALF, std::min(p.y, c.y + BLOCK_HALF));
-    float qz = std::max(c.z - BLOCK_HALF, std::min(p.z, c.z + BLOCK_HALF));
-
-    glm::vec4 diff(p.x - qx, p.y - qy, p.z - qz, 0.0f);
-    float dist2 = dotproduct(diff, diff);
-
-    if (dist2 < BALL_RADIUS * BALL_RADIUS) {
+    glm::vec4 diff;
+    float dist2 = 0.0f;
+    if (TestSphereAABBIntersection(
+            p, BALL_RADIUS, c,
+            glm::vec3(BLOCK_HALF, BLOCK_HALF, BLOCK_HALF), diff, dist2)) {
       glm::vec4 push_dir;
       float pen;
       if (dist2 > 1e-8f) {
