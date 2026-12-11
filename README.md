@@ -19,8 +19,8 @@ Ferramentas de IA generativa foram utilizadas com assistentes durante todo o des
 As ferramentas utilizadas form: CoPilot(Microsoft) e Antigravity(Google).
 
 ## Imagens de demonstração
-![Imagem 1](images/spec/demo1.png)
-![Imagem 2](images/spec/image2.png)
+![Imagem 1](images/demo/demo1.png)
+![Imagem 2](images/demo/demo2.png)
 
 ## Manual de utilização
 
