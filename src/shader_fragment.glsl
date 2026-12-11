@@ -57,6 +57,7 @@ uniform float flash_light_intensity[MAX_FLASH_LIGHTS];
 uniform vec3  ball_glow_color;
 uniform float ball_glow_intensity;
 uniform int   block_dither_enabled;
+uniform float ball_dither_amount;
 
 // O valor de saída ("out") de um Fragment Shader é a cor final do fragmento.
 out vec4 color;
@@ -206,6 +207,11 @@ void main()
 
     if (object_id == BLOCK && block_dither_enabled != 0 &&
         Bayer4x4Threshold(ivec2(gl_FragCoord.xy)) < 0.70)
+    {
+        discard;
+    }
+    if (object_id == SPHERE &&
+        Bayer4x4Threshold(ivec2(gl_FragCoord.xy)) < ball_dither_amount)
     {
         discard;
     }
