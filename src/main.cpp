@@ -272,6 +272,30 @@ bool IsIntroCameraAnimating()
     return g_IntroCameraActive || g_IntroCameraTransitioning;
 }
 
+bool IsGameStartKey(int key, int mod)
+{
+    if (mod & (GLFW_MOD_SHIFT | GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER))
+        return false;
+
+    switch (key)
+    {
+        case GLFW_KEY_W:
+        case GLFW_KEY_A:
+        case GLFW_KEY_S:
+        case GLFW_KEY_D:
+        case GLFW_KEY_UP:
+        case GLFW_KEY_DOWN:
+        case GLFW_KEY_LEFT:
+        case GLFW_KEY_RIGHT:
+        case GLFW_KEY_SPACE:
+        case GLFW_KEY_ENTER:
+        case GLFW_KEY_KP_ENTER:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool IsLossSequenceActive()
 {
     return g_LossSequencePhase != LOSS_SEQUENCE_INACTIVE;
@@ -2375,7 +2399,7 @@ double g_LastCursorPosX, g_LastCursorPosY;
 // Função callback chamada sempre que o usuário aperta algum dos botões do mouse
 void MouseButtonCallback(GLFWwindow* window, int button, int action, int mods)
 {
-    if (IsLossSequenceActive())
+    if (IsLossSequenceActive() || IsIntroCameraAnimating())
     {
         if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE)
             g_LeftMouseButtonPressed = false;
@@ -2385,9 +2409,6 @@ void MouseButtonCallback(GLFWwindow* window, int button, int action, int mods)
             g_MiddleMouseButtonPressed = false;
         return;
     }
-
-    if (action == GLFW_PRESS && g_IntroCameraActive)
-        g_IntroCameraReturnRequested = true;
 
     if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS)
     {
@@ -2443,7 +2464,7 @@ void MouseButtonCallback(GLFWwindow* window, int button, int action, int mods)
 // cima da janela OpenGL.
 void CursorPosCallback(GLFWwindow* window, double xpos, double ypos)
 {
-    if (IsLossSequenceActive())
+    if (IsLossSequenceActive() || IsIntroCameraAnimating())
         return;
 
     // Abaixo executamos o seguinte: caso o botão esquerdo do mouse esteja
@@ -2514,11 +2535,8 @@ void CursorPosCallback(GLFWwindow* window, double xpos, double ypos)
 // Função callback chamada sempre que o usuário movimenta a "rodinha" do mouse.
 void ScrollCallback(GLFWwindow* window, double xoffset, double yoffset)
 {
-    if (IsLossSequenceActive())
+    if (IsLossSequenceActive() || IsIntroCameraAnimating())
         return;
-
-    if (g_IntroCameraActive)
-        g_IntroCameraReturnRequested = true;
 
     // Atualizamos a distância da câmera para a origem utilizando a
     // movimentação da "rodinha", simulando um ZOOM.
@@ -2546,7 +2564,7 @@ void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mod)
     Correcao_KeyCallback(key, action, mod);
     // =======================
 
-    if (action == GLFW_PRESS && key != GLFW_KEY_ESCAPE && g_IntroCameraActive)
+    if (action == GLFW_PRESS && g_IntroCameraActive && IsGameStartKey(key, mod))
         g_IntroCameraReturnRequested = true;
 
     // Se o usuário pressionar a tecla ESC, fechamos a janela.
